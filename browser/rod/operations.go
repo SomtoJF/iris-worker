@@ -121,8 +121,9 @@ func tagFileInputNodes(page *rod.Page, elements []*rod.Element) []taggedFileInpu
 		if name != nil {
 			nameValue = *name
 		}
+		selector, _ := selectorForElement(page, element)
 		out = append(out, taggedFileInput{
-			dto:     types.TaggedFileInput{Index: i, HTML: html, Name: nameValue, Label: label, Value: value},
+			dto:     types.TaggedFileInput{Index: i, HTML: html, Name: nameValue, Label: label, Value: value, Selector: selector},
 			element: element,
 		})
 	}
@@ -186,6 +187,10 @@ func tagAccessibilityNodes(page *rod.Page, tree []*proto.AccessibilityAXNode) []
 			document.body.appendChild(tag);
 		}`, bounds.X, bounds.Y, index)
 		element := getElementFromNode(page, node)
+		selector, selectorErr := selectorForElement(page, element)
+		if selectorErr != nil || selector == "" {
+			continue
+		}
 		role := nodeRole(node)
 		name := nodeName(node)
 		label := elementLabel(element)
@@ -208,13 +213,43 @@ func tagAccessibilityNodes(page *rod.Page, tree []*proto.AccessibilityAXNode) []
 		out = append(out, taggedNode{
 			dto: types.TaggedNode{
 				Index: index, Description: descriptionFromNode(node, index), Name: name, Label: label, Submit: submit,
-				X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: bounds.Height,
+				Selector: selector,
+				X:        bounds.X, Y: bounds.Y, Width: bounds.Width, Height: bounds.Height,
 				Role: role, Value: &value, Required: required, Checked: checked,
 			},
 			element: element,
 		})
 	}
 	return out
+}
+
+func selectorForElement(page *rod.Page, element *rod.Element) (string, error) {
+	if element == nil {
+		return "", fmt.Errorf("element is unavailable")
+	}
+	res, err := element.Eval(`() => {
+ const esc = s => CSS.escape(String(s)); const el=this;
+ const attrs=['id','name','aria-label','aria-labelledby','data-testid','data-qa','type'];
+ for (const a of attrs) { const v=el.getAttribute(a); if (!v) continue; const q=el.tagName.toLowerCase()+'['+a+'="'+CSS.escape(v)+'"]'; if (document.querySelectorAll(q).length===1) return q; }
+ const parts=[]; let n=el;
+ while(n && n.nodeType===1 && n!==document.documentElement){ let p=n.tagName.toLowerCase(); if(n.id) p+='#'+esc(n.id); else { let i=1,s=n; while((s=s.previousElementSibling)) if(s.tagName===n.tagName)i++; p+=':nth-of-type('+i+')'; } parts.unshift(p); n=n.parentElement; }
+ return parts.length ? parts.join(' > ') : '';
+}`)
+	if err != nil || res == nil || res.Value.Nil() {
+		return "", fmt.Errorf("generate selector: %v", err)
+	}
+	selector := res.Value.Str()
+	if selector == "" {
+		return "", fmt.Errorf("empty selector")
+	}
+	matches, err := page.Elements(selector)
+	if err != nil {
+		return "", fmt.Errorf("invalid selector %q: %w", selector, err)
+	}
+	if len(matches) != 1 {
+		return "", fmt.Errorf("selector %q matched %d elements", selector, len(matches))
+	}
+	return selector, nil
 }
 
 func nodeRole(node *proto.AccessibilityAXNode) string {
@@ -419,6 +454,34 @@ func (c *RodBrowserClient) Click(ctx context.Context, id types.ApplicationBrowse
 	return nil
 }
 
+func (c *RodBrowserClient) ClickSelector(ctx context.Context, id types.ApplicationBrowserID, selector string) error {
+	s, err := c.get(ctx, id)
+	if err != nil {
+		return types.MutationNotExecuted(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ensureSessionOpen(s); err != nil {
+		return types.MutationNotExecuted(err)
+	}
+	if strings.TrimSpace(selector) == "" {
+		return types.MutationNotExecuted(fmt.Errorf("selector is required"))
+	}
+	page := s.page.Context(ctx)
+	matches, err := page.Elements(selector)
+	if err != nil || len(matches) != 1 {
+		return types.MutationNotExecuted(fmt.Errorf("selector unresolved or ambiguous: %q (%d matches): %v", selector, len(matches), err))
+	}
+	if ok, err := selectorElementUsable(matches[0]); err != nil || !ok {
+		return types.MutationNotExecuted(fmt.Errorf("selector target is not visible or enabled: %q (%v)", selector, err))
+	}
+	if err := clickElement(matches[0].Context(ctx)); err != nil {
+		return fmt.Errorf("click selector: %w", err)
+	}
+	_ = page.Timeout(3 * time.Second).WaitIdle(time.Second)
+	return nil
+}
+
 func clickElement(element *rod.Element) error {
 	if err := element.Timeout(8*time.Second).Click(proto.InputMouseButtonLeft, 1); err == nil {
 		return nil
@@ -447,6 +510,38 @@ func (c *RodBrowserClient) Type(ctx context.Context, id types.ApplicationBrowser
 		return err
 	}
 	return nil
+}
+
+func (c *RodBrowserClient) TypeSelector(ctx context.Context, id types.ApplicationBrowserID, field types.FieldInput) error {
+	s, err := c.get(ctx, id)
+	if err != nil {
+		return types.MutationNotExecuted(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ensureSessionOpen(s); err != nil {
+		return types.MutationNotExecuted(err)
+	}
+	if strings.TrimSpace(field.Selector) == "" {
+		return types.MutationNotExecuted(fmt.Errorf("selector is required"))
+	}
+	page := s.page.Context(ctx)
+	matches, err := page.Elements(field.Selector)
+	if err != nil || len(matches) != 1 {
+		return types.MutationNotExecuted(fmt.Errorf("selector unresolved or ambiguous: %q (%d matches): %v", field.Selector, len(matches), err))
+	}
+	if ok, err := selectorElementUsable(matches[0]); err != nil || !ok {
+		return types.MutationNotExecuted(fmt.Errorf("selector target is not visible or enabled: %q (%v)", field.Selector, err))
+	}
+	return typeField(page, matches[0].Context(ctx), nil, field)
+}
+
+func selectorElementUsable(element *rod.Element) (bool, error) {
+	result, err := element.Eval(`() => { const r=this.getBoundingClientRect(), s=getComputedStyle(this); return r.width>0 && r.height>0 && s.visibility!=='hidden' && s.display!=='none' && !this.disabled && this.getAttribute('aria-disabled')!=='true'; }`)
+	if err != nil {
+		return false, err
+	}
+	return result.Value.Bool(), nil
 }
 
 func typeField(page *rod.Page, element *rod.Element, nodes []taggedNode, field types.FieldInput) error {
@@ -552,4 +647,27 @@ func (c *RodBrowserClient) UploadFile(ctx context.Context, id types.ApplicationB
 		}
 	}
 	return types.MutationNotExecuted(fmt.Errorf("file input index %d not found among %d tagged file inputs (indices=%v)", fileInputIndex, len(s.fileInputs), indices))
+}
+
+func (c *RodBrowserClient) UploadFileSelector(ctx context.Context, id types.ApplicationBrowserID, selector, filePath string) error {
+	s, err := c.get(ctx, id)
+	if err != nil {
+		return types.MutationNotExecuted(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ensureSessionOpen(s); err != nil {
+		return types.MutationNotExecuted(err)
+	}
+	matches, err := s.page.Context(ctx).Elements(selector)
+	if err != nil || len(matches) != 1 {
+		return types.MutationNotExecuted(fmt.Errorf("file selector unresolved or ambiguous: %q (%d matches): %v", selector, len(matches), err))
+	}
+	if ok, err := selectorElementUsable(matches[0]); err != nil || !ok {
+		return types.MutationNotExecuted(fmt.Errorf("file selector target is not visible or enabled: %q (%v)", selector, err))
+	}
+	if err := matches[0].SetFiles([]string{filePath}); err != nil {
+		return fmt.Errorf("failed to upload file: %w", err)
+	}
+	return nil
 }

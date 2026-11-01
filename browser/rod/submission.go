@@ -90,6 +90,53 @@ func (c *RodBrowserClient) ClickSubmit(ctx context.Context, id types.Application
 	return types.SubmissionAttempt{BeforeURL: info.URL, NewTabOpened: newTab, Requests: capture.results()}, nil
 }
 
+func (c *RodBrowserClient) ClickSubmitSelector(ctx context.Context, id types.ApplicationBrowserID, selector string) (types.SubmissionAttempt, error) {
+	s, err := c.get(ctx, id)
+	if err != nil {
+		return types.SubmissionAttempt{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ensureSessionOpen(s); err != nil {
+		return types.SubmissionAttempt{}, err
+	}
+	page := s.page.Context(ctx)
+	matches, err := page.Elements(selector)
+	if err != nil || len(matches) != 1 {
+		return types.SubmissionAttempt{}, fmt.Errorf("selector unresolved or ambiguous: %q (%d matches): %v", selector, len(matches), err)
+	}
+	info, err := page.Info()
+	if err != nil {
+		return types.SubmissionAttempt{}, err
+	}
+	before, err := s.browser.Pages()
+	if err != nil {
+		return types.SubmissionAttempt{}, err
+	}
+	if err := (proto.NetworkEnable{}).Call(page); err != nil {
+		return types.SubmissionAttempt{}, err
+	}
+	capture := newNetworkCapture(page)
+	defer capture.stop()
+	if err := matches[0].Click(proto.InputMouseButtonLeft, 1); err != nil {
+		return types.SubmissionAttempt{}, fmt.Errorf("failed to click submit element: %w", err)
+	}
+	waitForCapturedResponse(capture)
+	after, err := s.browser.Pages()
+	if err != nil {
+		return types.SubmissionAttempt{}, err
+	}
+	newTab := len(after) > len(before)
+	if newTab {
+		if p := after[len(after)-1]; p.WaitLoad() == nil {
+			s.page = p.Context(context.Background())
+			s.taggedNodes = nil
+			s.fileInputs = nil
+		}
+	}
+	return types.SubmissionAttempt{BeforeURL: info.URL, NewTabOpened: newTab, Requests: capture.results()}, nil
+}
+
 func waitForCapturedResponse(capture *networkCapture) {
 	deadline := time.Now().Add(captureWindow)
 	for time.Now().Before(deadline) {

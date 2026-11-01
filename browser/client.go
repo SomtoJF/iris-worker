@@ -47,6 +47,13 @@ type BrowserClient interface {
 	CloseBrowser(ctx context.Context, id types.ApplicationBrowserID) error
 }
 
+type SelectorBrowserClient interface {
+	ClickSelector(context.Context, types.ApplicationBrowserID, string) error
+	TypeSelector(context.Context, types.ApplicationBrowserID, types.FieldInput) error
+	UploadFileSelector(context.Context, types.ApplicationBrowserID, string, string) error
+	ClickSubmitSelector(context.Context, types.ApplicationBrowserID, string) (types.SubmissionAttempt, error)
+}
+
 func NewBrowserClient(clientType ClientType, cfg Config) (BrowserClient, error) {
 	switch clientType {
 	case ClientTypeRod:

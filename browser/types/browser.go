@@ -43,11 +43,12 @@ type TaggedNode struct {
 }
 
 type TaggedFileInput struct {
-	Index int     `json:"index"`
-	HTML  string  `json:"html"`
-	Name  string  `json:"name,omitempty"`
-	Label *string `json:"label"`
-	Value *string `json:"value"`
+	Index    int     `json:"index"`
+	HTML     string  `json:"html"`
+	Name     string  `json:"name,omitempty"`
+	Label    *string `json:"label"`
+	Value    *string `json:"value"`
+	Selector string  `json:"selector,omitempty"`
 }
 
 type Screenshot struct {
@@ -60,6 +61,7 @@ type Screenshot struct {
 
 type FieldInput struct {
 	ElementIndex int    `json:"element_index"`
+	Selector     string `json:"selector,omitempty"`
 	Text         string `json:"text"`
 	Replace      bool   `json:"replace"`
 }

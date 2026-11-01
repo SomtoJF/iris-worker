@@ -512,7 +512,7 @@ func mutationTargetForFileInput(node browseractivity.SerializableTaggedFileInput
 	if node.Label != nil {
 		label = *node.Label
 	}
-	return &sqldb.BrowserMutationTarget{Role: "file", Name: node.Name, Label: label}
+	return &sqldb.BrowserMutationTarget{Role: "file", Name: node.Name, Label: label, Selector: node.Selector}
 }
 
 const secureUserActionValuePrefix = "__IRIS_SECURE_USER_ACTION_VALUE_"

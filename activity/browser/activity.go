@@ -82,7 +82,7 @@ func (a *Activity) TakeScreenshot(ctx context.Context, input TakeScreenshotInput
 	}
 	for i, node := range screenshot.TaggedFileInputNodes {
 		out.TaggedFileInputNodes[i] = SerializableTaggedFileInputNode{
-			Index: node.Index, HTML: node.HTML, Name: node.Name, Label: node.Label, Value: node.Value,
+			Index: node.Index, HTML: node.HTML, Name: node.Name, Label: node.Label, Value: node.Value, Selector: node.Selector,
 		}
 	}
 	return out, nil
@@ -165,7 +165,7 @@ func (a *Activity) ReplayBrowserMutation(ctx context.Context, input ReplayBrowse
 		return temporal.NewNonRetryableApplicationError("decode replay mutation arguments", "BrowserReplayInvalidMutation", err)
 	}
 
-	index, fileIndex, err := a.resolveReplayTarget(ctx, input.WorkflowID, mutation.Operation, mutation.Context.Target)
+	selector, err := a.resolveReplayTarget(mutation.Operation, mutation.Context.Target)
 	if err != nil {
 		return temporal.NewNonRetryableApplicationError(err.Error(), "BrowserReplayTargetUnresolved", err)
 	}
@@ -173,7 +173,7 @@ func (a *Activity) ReplayBrowserMutation(ctx context.Context, input ReplayBrowse
 		return temporal.NewNonRetryableApplicationError("claim replay mutation before execution", "BrowserReplayStateConflict", err)
 	}
 
-	if err := a.executeReplayMutation(ctx, input.WorkflowID, mutation.Operation, args, index, fileIndex); err != nil {
+	if err := a.executeReplayMutation(ctx, input.WorkflowID, mutation.Operation, args, selector); err != nil {
 		statusErr := a.store.MarkBrowserMutationReconcileRequired(ctx, mutation.IdBrowserMutationChangelog, &sqldb.BrowserMutationResult{
 			Outcome:         sqldb.BrowserMutationOutcomeUncertain,
 			ReplaySessionID: session.ProviderSessionID,
@@ -190,23 +190,14 @@ func (a *Activity) ReplayBrowserMutation(ctx context.Context, input ReplayBrowse
 	return nil
 }
 
-func (a *Activity) resolveReplayTarget(ctx context.Context, workflowID, operation string, target *sqldb.BrowserMutationTarget) (int, int, error) {
+func (a *Activity) resolveReplayTarget(operation string, target *sqldb.BrowserMutationTarget) (string, error) {
 	if operation != "click" && operation != "input_text" && operation != "input_multiple" && operation != "upload_file" {
-		return 0, 0, nil
+		return "", nil
 	}
-	if target == nil {
-		return 0, 0, fmt.Errorf("mutation has no semantic target")
+	if target == nil || strings.TrimSpace(target.Selector) == "" {
+		return "", fmt.Errorf("mutation has no selector-backed target")
 	}
-	screenshot, err := a.client.ScreenshotForLLM(ctx, applicationBrowserID(workflowID), "browser_replay_target.png")
-	if err != nil {
-		return 0, 0, fmt.Errorf("capture replay target screenshot: %w", err)
-	}
-	if operation == "upload_file" {
-		index, err := resolveFileInputTarget(screenshot.TaggedFileInputNodes, target)
-		return 0, index, err
-	}
-	index, err := resolveTaggedTarget(screenshot.TaggedNodes, target)
-	return index, 0, err
+	return target.Selector, nil
 }
 
 func resolveTaggedTarget(nodes []browsertype.TaggedNode, target *sqldb.BrowserMutationTarget) (int, error) {
@@ -266,11 +257,15 @@ func matchesTarget(role, name, label, selector string, submit bool, target *sqld
 	return target.Selector == "" || selector == target.Selector
 }
 
-func (a *Activity) executeReplayMutation(ctx context.Context, workflowID, operation string, args map[string]json.RawMessage, elementIndex, fileInputIndex int) error {
+func (a *Activity) executeReplayMutation(ctx context.Context, workflowID, operation string, args map[string]json.RawMessage, selector string) error {
 	id := applicationBrowserID(workflowID)
+	selectorClient, ok := a.client.(browserclient.SelectorBrowserClient)
 	switch operation {
 	case "click":
-		return a.client.Click(ctx, id, elementIndex)
+		if !ok {
+			return fmt.Errorf("selector browser client unavailable")
+		}
+		return selectorClient.ClickSelector(ctx, id, selector)
 	case "input_text", "input_multiple":
 		var input struct {
 			Text    string `json:"text"`
@@ -284,7 +279,10 @@ func (a *Activity) executeReplayMutation(ctx context.Context, workflowID, operat
 				return fmt.Errorf("decode replay replace flag: %w", err)
 			}
 		}
-		return a.client.Type(ctx, id, browsertype.FieldInput{ElementIndex: elementIndex, Text: input.Text, Replace: input.Replace})
+		if !ok {
+			return fmt.Errorf("selector browser client unavailable")
+		}
+		return selectorClient.TypeSelector(ctx, id, browsertype.FieldInput{Selector: selector, Text: input.Text, Replace: input.Replace})
 	case "scroll":
 		var input struct {
 			Direction string  `json:"direction"`
@@ -308,7 +306,10 @@ func (a *Activity) executeReplayMutation(ctx context.Context, workflowID, operat
 		if err := json.Unmarshal(args["file_path"], &path); err != nil {
 			return fmt.Errorf("decode replay file path: %w", err)
 		}
-		return a.client.UploadFile(ctx, id, fileInputIndex, path)
+		if !ok {
+			return fmt.Errorf("selector browser client unavailable")
+		}
+		return selectorClient.UploadFileSelector(ctx, id, selector, path)
 	default:
 		return fmt.Errorf("unsupported browser replay operation %q", operation)
 	}
@@ -331,6 +332,11 @@ func (a *Activity) Click(ctx context.Context, input ClickInput) error {
 		Target:       input.Target,
 		ReplaySafe:   isReplaySafeTarget("click", input.Target),
 	}, "", func() error {
+		if input.Target != nil && input.Target.Selector != "" {
+			if client, ok := a.client.(browserclient.SelectorBrowserClient); ok {
+				return client.ClickSelector(ctx, applicationBrowserID(input.WorkflowID), input.Target.Selector)
+			}
+		}
 		return a.client.Click(ctx, applicationBrowserID(input.WorkflowID), input.ElementIndex)
 	})
 }
@@ -346,6 +352,11 @@ func (a *Activity) Type(ctx context.Context, input TypeInput) error {
 		Target:       input.Target,
 		ReplaySafe:   isReplaySafeTarget("input_text", input.Target),
 	}, "", func() error {
+		if input.Target != nil && input.Target.Selector != "" {
+			if client, ok := a.client.(browserclient.SelectorBrowserClient); ok {
+				return client.TypeSelector(ctx, applicationBrowserID(input.WorkflowID), browsertype.FieldInput{Selector: input.Target.Selector, Text: input.Text, Replace: input.Replace})
+			}
+		}
 		return a.client.Type(ctx, applicationBrowserID(input.WorkflowID), browsertype.FieldInput{
 			ElementIndex: input.ElementIndex,
 			Text:         input.Text,
@@ -380,6 +391,11 @@ func (a *Activity) TypeMultiple(ctx context.Context, input TypeMultipleInput) er
 			Target:       field.Target,
 			ReplaySafe:   isReplaySafeTarget("input_text", field.Target),
 		}, fmt.Sprintf("%s/%d", activityID, i), func() error {
+			if field.Target != nil && field.Target.Selector != "" {
+				if client, ok := a.client.(browserclient.SelectorBrowserClient); ok {
+					return client.TypeSelector(ctx, id, browsertype.FieldInput{Selector: field.Target.Selector, Text: field.Text, Replace: true})
+				}
+			}
 			return a.client.Type(ctx, id, browsertype.FieldInput{
 				ElementIndex: field.ElementIndex,
 				Text:         field.Text,
@@ -508,6 +524,11 @@ func (a *Activity) UploadFile(ctx context.Context, input UploadFileInput) error 
 		Target:         input.Target,
 		ReplaySafe:     isReplaySafeFileTarget(input.Target),
 	}, "", func() error {
+		if input.Target != nil && input.Target.Selector != "" {
+			if client, ok := a.client.(browserclient.SelectorBrowserClient); ok {
+				return client.UploadFileSelector(ctx, applicationBrowserID(input.WorkflowID), input.Target.Selector, input.FilePath)
+			}
+		}
 		return a.client.UploadFile(ctx, applicationBrowserID(input.WorkflowID), input.FileInputIndex, input.FilePath)
 	})
 }

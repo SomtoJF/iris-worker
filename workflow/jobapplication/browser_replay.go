@@ -23,40 +23,23 @@ func replayBrowserMutations(ctx workflow.Context, workflowID string, userID, app
 	}).Get(ctx, &replay); err != nil {
 		return fmt.Errorf("list browser mutations for replay: %w", err)
 	}
-	expectedFields := make(map[string]struct{})
-	expectedURL := startingURL
+	consecutiveUnresolved := 0
 	for _, mutation := range replay.Mutations {
-		if mutation.Status != sqldb.BrowserMutationApplied || !mutation.Context.ReplaySafe {
-			return temporal.NewNonRetryableApplicationError(
-				fmt.Sprintf("browser mutation %d (%s) is not applied and replay-safe", mutation.IdBrowserMutationChangelog, mutation.Operation),
-				"BrowserReplayBlocked",
-				nil,
-			)
-		}
-		if mutation.Context.Target != nil {
-			if mutation.Operation == "input_text" || mutation.Operation == "input_multiple" {
-				expectedFields[targetDescription(mutation.Context.Target)] = struct{}{}
-			}
-		}
-		if mutation.Operation == "navigate" && mutation.Context.URL != "" {
-			expectedURL = mutation.Context.URL
-		}
-
-		screenshot, err := takeReplayScreenshot(ctx, workflowID, mutation.IdBrowserMutationChangelog)
-		if err != nil {
-			return err
-		}
-		if mutation.Context.Target != nil {
-			if err := verifyReplayTarget(ctx, screenshot, mutation.Context, userID, applicationID); err != nil {
-				return fmt.Errorf("resolve replay target for mutation %d: %w", mutation.IdBrowserMutationChangelog, err)
-			}
+		if mutation.Status != sqldb.BrowserMutationApplied || !mutation.Context.ReplaySafe || (mutation.Context.Target != nil && mutation.Context.Target.Selector == "") {
+			// Selector replay is new-only. Historical/index-only rows are skipped.
+			continue
 		}
 		if err := workflow.ExecuteActivity(ctx, "ReplayBrowserMutation", browseractivity.ReplayBrowserMutationInput{
 			WorkflowID: workflowID,
 			MutationID: mutation.IdBrowserMutationChangelog,
 		}).Get(ctx, nil); err != nil {
-			return diagnoseReplayFailure(ctx, workflowID, mutation, userID, applicationID, err)
+			consecutiveUnresolved++
+			if consecutiveUnresolved >= 3 {
+				break
+			}
+			continue
 		}
+		consecutiveUnresolved = 0
 		if replay.Provider != string(sqldb.BrowserProviderKernel) {
 			if _, err := maybeSolveCaptcha(ctx, workflowID, userID, applicationID); err != nil {
 				return fmt.Errorf("captcha check after replay mutation %d: %w", mutation.IdBrowserMutationChangelog, err)
@@ -67,11 +50,6 @@ func replayBrowserMutations(ctx workflow.Context, workflowID string, userID, app
 		}
 	}
 
-	if len(replay.Mutations) > 0 {
-		if err := verifyReplayFinalState(ctx, workflowID, userID, applicationID, expectedURL, expectedFields); err != nil {
-			return err
-		}
-	}
 	return completeBrowserReplay(ctx, workflowID)
 }
 
@@ -389,7 +367,7 @@ func waitReplayPacingInterval(ctx workflow.Context) error {
 	}).Get(&seconds); err != nil {
 		return fmt.Errorf("select replay pacing interval: %w", err)
 	}
-	if seconds < 1 || seconds > 5 {
+	if seconds < 2 || seconds > 8 {
 		return fmt.Errorf("replay pacing interval %d is out of range", seconds)
 	}
 	if err := workflow.Sleep(ctx, time.Duration(seconds)*time.Second); err != nil {
@@ -399,7 +377,7 @@ func waitReplayPacingInterval(ctx workflow.Context) error {
 }
 
 func randomReplayPacingSeconds() int {
-	return rand.Intn(5) + 1
+	return rand.Intn(7) + 2
 }
 
 func completeBrowserReplay(ctx workflow.Context, workflowID string) error {

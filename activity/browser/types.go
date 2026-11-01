@@ -24,11 +24,12 @@ type SerializableTaggedNode struct {
 }
 
 type SerializableTaggedFileInputNode struct {
-	Index int     `json:"index"`
-	HTML  string  `json:"html,omitempty"`
-	Name  string  `json:"name,omitempty"`
-	Label *string `json:"label,omitempty"`
-	Value *string `json:"value,omitempty"`
+	Index    int     `json:"index"`
+	HTML     string  `json:"html,omitempty"`
+	Name     string  `json:"name,omitempty"`
+	Label    *string `json:"label,omitempty"`
+	Value    *string `json:"value,omitempty"`
+	Selector string  `json:"selector,omitempty"`
 }
 
 type OpenWebpageInput struct {
@@ -147,6 +148,7 @@ type CapturedRequest struct {
 type ClickSubmitInput struct {
 	WorkflowID   string `json:"workflow_id"`
 	ElementIndex int    `json:"element_index"`
+	Selector     string `json:"selector,omitempty"`
 }
 
 type ClickSubmitOutput struct {

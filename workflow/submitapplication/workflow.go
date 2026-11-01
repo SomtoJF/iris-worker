@@ -14,6 +14,7 @@ import (
 type SubmitApplicationWorkflowInput struct {
 	WorkflowID       string `json:"workflow_id"`
 	ElementIndex     int    `json:"element_index"`
+	Selector         string `json:"selector,omitempty"`
 	IdUser           uint   `json:"id_user"`
 	IdJobApplication *uint  `json:"id_job_application,omitempty"`
 }
@@ -59,6 +60,7 @@ func clickSubmit(ctx workflow.Context, input SubmitApplicationWorkflowInput) (br
 	err := workflow.ExecuteActivity(ctx, "ClickSubmitAndCapture", browser.ClickSubmitInput{
 		WorkflowID:   input.WorkflowID,
 		ElementIndex: input.ElementIndex,
+		Selector:     input.Selector,
 	}).Get(ctx, &output)
 	if err != nil {
 		return output, fmt.Errorf("click submit and capture: %w", err)

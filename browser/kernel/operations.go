@@ -35,8 +35,6 @@ func (c *KernelBrowserClient) ScreenshotForLLM(ctx context.Context, id types.App
 	const code = `
 ` + pagePrelude + `
 const snapshot = await page.evaluate(() => {
-  document.querySelectorAll("[data-iris-browser-index]").forEach(el => el.removeAttribute("data-iris-browser-index"));
-  document.querySelectorAll("[data-iris-file-index]").forEach(el => el.removeAttribute("data-iris-file-index"));
   const visible = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !el.disabled && el.getAttribute("aria-disabled") !== "true"; };
   const candidates = [...document.querySelectorAll('button,input,textarea,select,a,[role="button"],[role="textbox"],[role="checkbox"],[role="radio"],[role="combobox"],[role="switch"],[contenteditable="true"]')].filter(visible);
   const roleOf = (el) => {
@@ -53,14 +51,13 @@ const snapshot = await page.evaluate(() => {
     return el.tagName.toLowerCase();
   };
   const labelOf = (el) => [...(el.labels || [])].map(label => label.innerText.trim()).filter(Boolean).join(" ");
-  const selectorOf = (el) => el.id && document.querySelectorAll("#" + CSS.escape(el.id)).length === 1 ? "#" + CSS.escape(el.id) : "";
+  const selectorOf = (el) => { const attrs=['id','name','aria-label','aria-labelledby','data-testid','data-qa','type']; for (const a of attrs) { const v=el.getAttribute(a); if(!v) continue; const q=el.tagName.toLowerCase()+'['+a+'="'+CSS.escape(v)+'"]'; if(document.querySelectorAll(q).length===1)return q; } const p=[]; let n=el; while(n&&n.nodeType===1&&n!==document.documentElement){let s=n.tagName.toLowerCase(); if(n.id)s+='#'+CSS.escape(n.id); else {let i=1,x=n; while(x=x.previousElementSibling)if(x.tagName===n.tagName)i++; s+=':nth-of-type('+i+')';} p.unshift(s); n=n.parentElement;} return p.join(' > '); };
   const isFinalSubmit = (el, name, label) => {
     const text = (name + " " + label).trim().toLowerCase();
     if (text === "submit" || text.includes("submit application") || text === "apply" || text === "apply now" || text.includes("send application")) return true;
     return !text && el.matches('input[type="submit"],input[type="image"],button[type="submit"]');
   };
   const nodes = candidates.map((el, index) => {
-    el.setAttribute("data-iris-browser-index", String(index));
     const r = el.getBoundingClientRect();
     const label = labelOf(el) || el.getAttribute("aria-label") || "";
     const name = el.getAttribute("aria-label") || label || el.getAttribute("placeholder") || el.getAttribute("title") || el.innerText || el.textContent || el.getAttribute("name") || "";
@@ -70,9 +67,8 @@ const snapshot = await page.evaluate(() => {
     return {index, description:name.trim().slice(0,500), name:name.trim().slice(0,500), label:label.trim().slice(0,500), selector:selectorOf(el), submit:isFinalSubmit(el, name, label), x:r.x, y:r.y, width:r.width, height:r.height, role, value, required:typeof el.required === "boolean" ? el.required : null, checked:typeof el.checked === "boolean" ? String(el.checked) : null};
   });
   const files = [...document.querySelectorAll('input[type="file"]')].filter(visible).map((el, index) => {
-    el.setAttribute("data-iris-file-index", String(index));
     const label = labelOf(el) || el.getAttribute("aria-label") || null;
-    return {index, html:el.outerHTML, name:el.getAttribute("name") || "", label, value:el.value || null};
+    return {index, html:el.outerHTML, name:el.getAttribute("name") || "", label, value:el.value || null, selector:selectorOf(el)};
   });
   const alerts = [...document.querySelectorAll('[role="alert"],[aria-live="assertive"]')].some(visible);
   return {nodes, files, current_url:location.href, has_visible_alerts:alerts};
@@ -125,6 +121,14 @@ func (c *KernelBrowserClient) Click(ctx context.Context, id types.ApplicationBro
 	return c.execute(ctx, id, code, nil)
 }
 
+func (c *KernelBrowserClient) ClickSelector(ctx context.Context, id types.ApplicationBrowserID, selector string) error {
+	if strings.TrimSpace(selector) == "" {
+		return types.MutationNotExecuted(errors.New("selector is required"))
+	}
+	code := pagePrelude + ` const el=page.locator(` + jsString(selector) + `); const n=await el.count(); if(n!==1) throw new Error("selector unresolved or ambiguous: "+n); if(!(await el.isVisible()) || !(await el.isEnabled())) throw new Error("selector target is not visible or enabled"); await el.click(); return true;`
+	return c.execute(ctx, id, code, nil)
+}
+
 func (c *KernelBrowserClient) Type(ctx context.Context, id types.ApplicationBrowserID, field types.FieldInput) error {
 	if field.ElementIndex < 0 {
 		return types.MutationNotExecuted(errors.New("element index cannot be negative"))
@@ -135,6 +139,18 @@ func (c *KernelBrowserClient) Type(ctx context.Context, id types.ApplicationBrow
 		method = "fill"
 	}
 	code := pagePrelude + ` const el = page.locator(` + jsString(selector) + `); if (await el.count() === 0) throw new Error("element index not found"); await el.first().` + method + `(` + jsString(field.Text) + `); return true;`
+	return c.execute(ctx, id, code, nil)
+}
+
+func (c *KernelBrowserClient) TypeSelector(ctx context.Context, id types.ApplicationBrowserID, field types.FieldInput) error {
+	if strings.TrimSpace(field.Selector) == "" {
+		return types.MutationNotExecuted(errors.New("selector is required"))
+	}
+	method := "type"
+	if field.Replace {
+		method = "fill"
+	}
+	code := pagePrelude + ` const el=page.locator(` + jsString(field.Selector) + `); const n=await el.count(); if(n!==1) throw new Error("selector unresolved or ambiguous: "+n); if(!(await el.isVisible()) || !(await el.isEnabled())) throw new Error("selector target is not visible or enabled"); await el.` + method + `(` + jsString(field.Text) + `); return true;`
 	return c.execute(ctx, id, code, nil)
 }
 
@@ -178,6 +194,24 @@ func (c *KernelBrowserClient) UploadFile(ctx context.Context, id types.Applicati
 	mimeJSON, _ := json.Marshal(contentType)
 	selectorJSON, _ := json.Marshal(selector)
 	code := pagePrelude + ` const el = page.locator(` + string(selectorJSON) + `); if (await el.count() === 0) throw new Error("file input index not found"); await el.first().setInputFiles({name:` + string(nameJSON) + `,mimeType:` + string(mimeJSON) + `,buffer:Buffer.from(` + string(payload) + `,"base64")}); return true;`
+	return c.execute(ctx, id, code, nil)
+}
+
+func (c *KernelBrowserClient) UploadFileSelector(ctx context.Context, id types.ApplicationBrowserID, selector, filePath string) error {
+	if strings.TrimSpace(selector) == "" {
+		return types.MutationNotExecuted(errors.New("selector is required"))
+	}
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return types.MutationNotExecuted(fmt.Errorf("read upload file: %w", err))
+	}
+	filename := filepath.Base(filePath)
+	contentType := mime.TypeByExtension(filepath.Ext(filename))
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	payload, _ := json.Marshal(base64.StdEncoding.EncodeToString(data))
+	code := pagePrelude + ` const el=page.locator(` + jsString(selector) + `); const n=await el.count(); if(n!==1) throw new Error("file selector unresolved or ambiguous: "+n); await el.setInputFiles({name:` + jsString(filename) + `,mimeType:` + jsString(contentType) + `,buffer:Buffer.from(` + string(payload) + `,"base64")}); return true;`
 	return c.execute(ctx, id, code, nil)
 }
 
@@ -261,6 +295,10 @@ func (c *KernelBrowserClient) ClickSubmit(ctx context.Context, id types.Applicat
 		return types.SubmissionAttempt{}, errors.New("element index cannot be negative")
 	}
 	selector := fmt.Sprintf(`[data-iris-browser-index="%d"]`, elementIndex)
+	return c.clickSubmitWithSelector(ctx, id, selector)
+}
+
+func (c *KernelBrowserClient) clickSubmitWithSelector(ctx context.Context, id types.ApplicationBrowserID, selector string) (types.SubmissionAttempt, error) {
 	code := `
 ` + pagePrelude + `
 const beforeURL = page.url();
@@ -284,6 +322,13 @@ try {
 } finally {
   context.off("request", onRequest);
   context.off("response", onResponse);
+}
+
+func (c *KernelBrowserClient) ClickSubmitSelector(ctx context.Context, id types.ApplicationBrowserID, selector string) (types.SubmissionAttempt,error) {
+	if strings.TrimSpace(selector)=="" { return types.SubmissionAttempt{}, errors.New("selector is required") }
+	// Submission capture is shared with the legacy implementation; selector is
+	// interpolated directly and never converted to a browser index.
+	return c.clickSubmitWithSelector(ctx,id,selector)
 }
 const pagesAfter = await context.pages();
 const newPage = pagesAfter.find(candidate => !pagesBefore.includes(candidate));

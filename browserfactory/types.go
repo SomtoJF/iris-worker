@@ -21,29 +21,33 @@ type TaggedAccessibilityNode struct {
 	Required    *bool
 	Role        string
 	Checked     *string
+	Selector    string
 }
 
 type TaggedFileInputNode struct {
-	Index   int
-	HTML    string
-	Label   *string
-	Value   *string
-	Element *rod.Element
+	Index    int
+	HTML     string
+	Label    *string
+	Value    *string
+	Element  *rod.Element
+	Selector string
 }
 
 type SerializableTaggedFileInputNode struct {
-	Index int
-	HTML  string
-	Label *string
-	Value *string
+	Index    int
+	HTML     string
+	Label    *string
+	Value    *string
+	Selector string `json:"selector,omitempty"`
 }
 
 func (t *TaggedFileInputNode) ToSerializable() SerializableTaggedFileInputNode {
 	return SerializableTaggedFileInputNode{
-		Index: t.Index,
-		HTML:  t.HTML,
-		Label: t.Label,
-		Value: t.Value,
+		Index:    t.Index,
+		HTML:     t.HTML,
+		Label:    t.Label,
+		Value:    t.Value,
+		Selector: t.Selector,
 	}
 }
 
@@ -60,6 +64,7 @@ type SerializableTaggedNode struct {
 	Value       *string `json:"value"`
 	Required    *bool   `json:"required"`
 	Checked     *string `json:"checked"`
+	Selector    string  `json:"selector,omitempty"`
 }
 
 // ToSerializable converts TaggedAccessibilityNode to SerializableTaggedNode
@@ -75,5 +80,6 @@ func (t *TaggedAccessibilityNode) ToSerializable() SerializableTaggedNode {
 		Value:       t.Value,
 		Required:    t.Required,
 		Checked:     t.Checked,
+		Selector:    t.Selector,
 	}
 }
