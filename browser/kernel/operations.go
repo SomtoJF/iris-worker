@@ -324,12 +324,6 @@ try {
   context.off("response", onResponse);
 }
 
-func (c *KernelBrowserClient) ClickSubmitSelector(ctx context.Context, id types.ApplicationBrowserID, selector string) (types.SubmissionAttempt,error) {
-	if strings.TrimSpace(selector)=="" { return types.SubmissionAttempt{}, errors.New("selector is required") }
-	// Submission capture is shared with the legacy implementation; selector is
-	// interpolated directly and never converted to a browser index.
-	return c.clickSubmitWithSelector(ctx,id,selector)
-}
 const pagesAfter = await context.pages();
 const newPage = pagesAfter.find(candidate => !pagesBefore.includes(candidate));
 if (newPage) await newPage.bringToFront();
@@ -339,6 +333,13 @@ return {before_url:beforeURL, new_tab_opened:!!newPage, requests:[...requests.va
 		return types.SubmissionAttempt{}, err
 	}
 	return attempt, nil
+}
+
+func (c *KernelBrowserClient) ClickSubmitSelector(ctx context.Context, id types.ApplicationBrowserID, selector string) (types.SubmissionAttempt, error) {
+	if strings.TrimSpace(selector) == "" {
+		return types.SubmissionAttempt{}, errors.New("selector is required")
+	}
+	return c.clickSubmitWithSelector(ctx, id, selector)
 }
 
 func (c *KernelBrowserClient) VerifySubmission(ctx context.Context, id types.ApplicationBrowserID, beforeURL string) (types.SubmissionState, error) {

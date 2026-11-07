@@ -31,6 +31,10 @@ func NewActivities(client browserclient.BrowserClient, stores ...*sqldb.BrowserS
 	return activity
 }
 
+func requireSelectorBrowserClient(client browserclient.BrowserClient) (browserclient.SelectorBrowserClient, error) {
+	return client, nil
+}
+
 func applicationBrowserID(workflowID string) browsertype.ApplicationBrowserID {
 	return browsertype.ApplicationBrowserID(workflowID)
 }
@@ -333,9 +337,11 @@ func (a *Activity) Click(ctx context.Context, input ClickInput) error {
 		ReplaySafe:   isReplaySafeTarget("click", input.Target),
 	}, "", func() error {
 		if input.Target != nil && input.Target.Selector != "" {
-			if client, ok := a.client.(browserclient.SelectorBrowserClient); ok {
-				return client.ClickSelector(ctx, applicationBrowserID(input.WorkflowID), input.Target.Selector)
+			client, err := requireSelectorBrowserClient(a.client)
+			if err != nil {
+				return err
 			}
+			return client.ClickSelector(ctx, applicationBrowserID(input.WorkflowID), input.Target.Selector)
 		}
 		return a.client.Click(ctx, applicationBrowserID(input.WorkflowID), input.ElementIndex)
 	})
@@ -353,9 +359,11 @@ func (a *Activity) Type(ctx context.Context, input TypeInput) error {
 		ReplaySafe:   isReplaySafeTarget("input_text", input.Target),
 	}, "", func() error {
 		if input.Target != nil && input.Target.Selector != "" {
-			if client, ok := a.client.(browserclient.SelectorBrowserClient); ok {
-				return client.TypeSelector(ctx, applicationBrowserID(input.WorkflowID), browsertype.FieldInput{Selector: input.Target.Selector, Text: input.Text, Replace: input.Replace})
+			client, err := requireSelectorBrowserClient(a.client)
+			if err != nil {
+				return err
 			}
+			return client.TypeSelector(ctx, applicationBrowserID(input.WorkflowID), browsertype.FieldInput{Selector: input.Target.Selector, Text: input.Text, Replace: input.Replace})
 		}
 		return a.client.Type(ctx, applicationBrowserID(input.WorkflowID), browsertype.FieldInput{
 			ElementIndex: input.ElementIndex,
@@ -392,9 +400,11 @@ func (a *Activity) TypeMultiple(ctx context.Context, input TypeMultipleInput) er
 			ReplaySafe:   isReplaySafeTarget("input_text", field.Target),
 		}, fmt.Sprintf("%s/%d", activityID, i), func() error {
 			if field.Target != nil && field.Target.Selector != "" {
-				if client, ok := a.client.(browserclient.SelectorBrowserClient); ok {
-					return client.TypeSelector(ctx, id, browsertype.FieldInput{Selector: field.Target.Selector, Text: field.Text, Replace: true})
+				client, err := requireSelectorBrowserClient(a.client)
+				if err != nil {
+					return err
 				}
+				return client.TypeSelector(ctx, id, browsertype.FieldInput{Selector: field.Target.Selector, Text: field.Text, Replace: true})
 			}
 			return a.client.Type(ctx, id, browsertype.FieldInput{
 				ElementIndex: field.ElementIndex,
@@ -525,9 +535,11 @@ func (a *Activity) UploadFile(ctx context.Context, input UploadFileInput) error 
 		ReplaySafe:     isReplaySafeFileTarget(input.Target),
 	}, "", func() error {
 		if input.Target != nil && input.Target.Selector != "" {
-			if client, ok := a.client.(browserclient.SelectorBrowserClient); ok {
-				return client.UploadFileSelector(ctx, applicationBrowserID(input.WorkflowID), input.Target.Selector, input.FilePath)
+			client, err := requireSelectorBrowserClient(a.client)
+			if err != nil {
+				return err
 			}
+			return client.UploadFileSelector(ctx, applicationBrowserID(input.WorkflowID), input.Target.Selector, input.FilePath)
 		}
 		return a.client.UploadFile(ctx, applicationBrowserID(input.WorkflowID), input.FileInputIndex, input.FilePath)
 	})

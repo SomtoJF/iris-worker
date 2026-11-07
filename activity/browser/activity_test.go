@@ -64,6 +64,11 @@ func (f *fakeBrowserClient) Click(_ context.Context, id browsertype.ApplicationB
 	return f.operationErr
 }
 
+func (f *fakeBrowserClient) ClickSelector(_ context.Context, id browsertype.ApplicationBrowserID, selector string) error {
+	f.record("click-selector", id, selector)
+	return f.operationErr
+}
+
 func (f *fakeBrowserClient) Type(_ context.Context, id browsertype.ApplicationBrowserID, field browsertype.FieldInput) error {
 	f.record("type", id, field)
 	f.typeFields = append(f.typeFields, field)
@@ -75,6 +80,12 @@ func (f *fakeBrowserClient) Type(_ context.Context, id browsertype.ApplicationBr
 	return f.operationErr
 }
 
+func (f *fakeBrowserClient) TypeSelector(_ context.Context, id browsertype.ApplicationBrowserID, field browsertype.FieldInput) error {
+	f.record("type-selector", id, field)
+	f.typeFields = append(f.typeFields, field)
+	return f.operationErr
+}
+
 func (f *fakeBrowserClient) Scroll(_ context.Context, id browsertype.ApplicationBrowserID, direction string, ratio float64) error {
 	f.record("scroll", id, direction, ratio)
 	return f.operationErr
@@ -82,6 +93,11 @@ func (f *fakeBrowserClient) Scroll(_ context.Context, id browsertype.Application
 
 func (f *fakeBrowserClient) UploadFile(_ context.Context, id browsertype.ApplicationBrowserID, fileInputIndex int, filePath string) error {
 	f.record("upload", id, fileInputIndex, filePath)
+	return f.operationErr
+}
+
+func (f *fakeBrowserClient) UploadFileSelector(_ context.Context, id browsertype.ApplicationBrowserID, selector, filePath string) error {
+	f.record("upload-selector", id, selector, filePath)
 	return f.operationErr
 }
 
@@ -107,6 +123,11 @@ func (f *fakeBrowserClient) ClickCaptchaButton(_ context.Context, id browsertype
 
 func (f *fakeBrowserClient) ClickSubmit(_ context.Context, id browsertype.ApplicationBrowserID, elementIndex int) (browsertype.SubmissionAttempt, error) {
 	f.record("click-submit", id, elementIndex)
+	return f.attempt, f.operationErr
+}
+
+func (f *fakeBrowserClient) ClickSubmitSelector(_ context.Context, id browsertype.ApplicationBrowserID, selector string) (browsertype.SubmissionAttempt, error) {
+	f.record("click-submit-selector", id, selector)
 	return f.attempt, f.operationErr
 }
 

@@ -4,8 +4,24 @@ import (
 	"testing"
 
 	"github.com/SomtoJF/iris-worker/activity/browser"
+	"github.com/SomtoJF/iris-worker/activity/sqldb"
 	"github.com/SomtoJF/iris-worker/aipi/types"
 )
+
+func TestAttachMutationTargetsAddsSubmitSelector(t *testing.T) {
+	arguments := map[string]interface{}{"element_index": 7}
+	nodes := []browser.SerializableTaggedNode{{Index: 7, Role: "button", Name: "Submit", Selector: "button[type=submit]", Submit: true}}
+
+	attachMutationTargets("submit_application", arguments, nodes, nil)
+
+	if got := arguments["selector"]; got != nodes[0].Selector {
+		t.Fatalf("selector = %v, want %q", got, nodes[0].Selector)
+	}
+	target, ok := arguments["target"].(*sqldb.BrowserMutationTarget)
+	if !ok || target.Selector != nodes[0].Selector || !target.Submit {
+		t.Fatalf("target = %#v, want submit selector target", arguments["target"])
+	}
+}
 
 func TestFindSubmitNode(t *testing.T) {
 	nodes := []browser.SerializableTaggedNode{{Index: 1}, {Index: 7, Submit: true}}

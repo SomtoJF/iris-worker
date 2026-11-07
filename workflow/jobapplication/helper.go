@@ -460,10 +460,13 @@ func attachMutationTargets(toolName string, arguments map[string]interface{}, no
 		return nil
 	}
 	switch toolName {
-	case "click", "input_text":
+	case "click", "input_text", "submit_application":
 		if index, ok := toolArgumentInt(arguments["element_index"]); ok {
 			if target := targetForNode(index); target != nil {
 				arguments["target"] = target
+				if toolName == "submit_application" && target.Selector != "" {
+					arguments["selector"] = target.Selector
+				}
 			}
 		}
 	case "input_multiple":

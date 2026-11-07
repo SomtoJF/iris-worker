@@ -30,6 +30,7 @@ type Config struct {
 }
 
 type BrowserClient interface {
+	SelectorBrowserClient
 	GetBrowserProvider() string
 	StartBrowser(ctx context.Context, id types.ApplicationBrowserID, opts types.BrowserOptions) error
 	Navigate(ctx context.Context, id types.ApplicationBrowserID, url string) error
