@@ -134,23 +134,50 @@ func (c *KernelBrowserClient) Type(ctx context.Context, id types.ApplicationBrow
 		return types.MutationNotExecuted(errors.New("element index cannot be negative"))
 	}
 	selector := fmt.Sprintf(`[data-iris-browser-index="%d"]`, field.ElementIndex)
-	method := "type"
-	if field.Replace {
-		method = "fill"
-	}
-	code := pagePrelude + ` const el = page.locator(` + jsString(selector) + `); if (await el.count() === 0) throw new Error("element index not found"); await el.first().` + method + `(` + jsString(field.Text) + `); return true;`
-	return c.execute(ctx, id, code, nil)
+	return c.typeHumanLike(ctx, id, selector, field.Text, field.Replace)
 }
 
 func (c *KernelBrowserClient) TypeSelector(ctx context.Context, id types.ApplicationBrowserID, field types.FieldInput) error {
 	if strings.TrimSpace(field.Selector) == "" {
 		return types.MutationNotExecuted(errors.New("selector is required"))
 	}
+	return c.typeHumanLike(ctx, id, field.Selector, field.Text, field.Replace)
+}
+
+func (c *KernelBrowserClient) typeHumanLike(ctx context.Context, id types.ApplicationBrowserID, selector, text string, replace bool) error {
+	computer, ok := c.api.(computerAPI)
+	if !ok {
+		return c.typeWithPlaywright(ctx, id, selector, text, replace)
+	}
+	sessionID, err := c.sessionID(ctx, id)
+	if err != nil {
+		return types.MutationNotExecuted(err)
+	}
+	code := pagePrelude + ` const el=page.locator(` + jsString(selector) + `); const n=await el.count(); if(n!==1) throw new Error("selector unresolved or ambiguous: "+n); if(!(await el.isVisible()) || !(await el.isEnabled())) throw new Error("selector target is not visible or enabled"); await el.first().click(); `
+	if replace && text == "" {
+		code += `await el.first().fill(""); `
+	} else if replace {
+		code += `await el.first().press("Control+A"); `
+	}
+	code += `return true;`
+	if err := c.execute(ctx, id, code, nil); err != nil {
+		return err
+	}
+	if text == "" {
+		return nil
+	}
+	if err := computer.typeText(ctx, sessionID, text, humanTypingDelayMs); err != nil {
+		return safeSDKError("type human-like text in Kernel browser", err)
+	}
+	return nil
+}
+
+func (c *KernelBrowserClient) typeWithPlaywright(ctx context.Context, id types.ApplicationBrowserID, selector, text string, replace bool) error {
 	method := "type"
-	if field.Replace {
+	if replace {
 		method = "fill"
 	}
-	code := pagePrelude + ` const el=page.locator(` + jsString(field.Selector) + `); const n=await el.count(); if(n!==1) throw new Error("selector unresolved or ambiguous: "+n); if(!(await el.isVisible()) || !(await el.isEnabled())) throw new Error("selector target is not visible or enabled"); await el.` + method + `(` + jsString(field.Text) + `); return true;`
+	code := pagePrelude + ` const el=page.locator(` + jsString(selector) + `); const n=await el.count(); if(n!==1) throw new Error("selector unresolved or ambiguous: "+n); if(!(await el.isVisible()) || !(await el.isEnabled())) throw new Error("selector target is not visible or enabled"); await el.` + method + `(` + jsString(text) + `); return true;`
 	return c.execute(ctx, id, code, nil)
 }
 
@@ -224,6 +251,12 @@ func (c *KernelBrowserClient) ScrapeRenderedPage(ctx context.Context, id types.A
 }
 
 func (c *KernelBrowserClient) DetectCaptcha(ctx context.Context, id types.ApplicationBrowserID) (types.Captcha, error) {
+	if telemetry, ok := c.telemetryState(id); ok {
+		switch telemetry.Status {
+		case "solving", "failed", "visible":
+			return telemetry, nil
+		}
+	}
 	code := pagePrelude + `
 const result = await page.evaluate(() => {
   const html = document.documentElement.outerHTML;
@@ -244,6 +277,16 @@ return result;`
 	var captcha types.Captcha
 	if err := c.execute(ctx, id, code, &captcha); err != nil {
 		return types.Captcha{}, err
+	}
+	if telemetry, ok := c.telemetryState(id); ok {
+		captcha.Status = telemetry.Status
+		captcha.TaskID = telemetry.TaskID
+		captcha.ChallengeID = telemetry.ChallengeID
+		captcha.ErrorCode = telemetry.ErrorCode
+		captcha.Timestamp = telemetry.Timestamp
+		if telemetry.Type != "" && captcha.Type == "" {
+			captcha.Type = telemetry.Type
+		}
 	}
 	return captcha, nil
 }
@@ -303,35 +346,25 @@ func (c *KernelBrowserClient) clickSubmitWithSelector(ctx context.Context, id ty
 ` + pagePrelude + `
 const beforeURL = page.url();
 const pagesBefore = await context.pages();
-const requests = new Map();
-const pendingResponses = [];
-const onRequest = req => requests.set(req, {url:req.url(), method:req.method(), resourceType:req.resourceType(), statusCode:0, responseBody:""});
-const onResponse = response => {
-  const item = requests.get(response.request()); if (!item) return;
-  item.statusCode = response.status();
-  pendingResponses.push((async () => { try { item.responseBody = (await response.text()).slice(0,65536); } catch (_) {} })());
-};
-context.on("request", onRequest);
-context.on("response", onResponse);
 const target = page.locator(` + jsString(selector) + `);
-if (await target.count() === 0) { context.off("request", onRequest); context.off("response", onResponse); throw new Error("submit element index not found"); }
-try {
-  await target.first().click();
-  await page.waitForTimeout(1500);
-  await Promise.race([Promise.allSettled(pendingResponses), page.waitForTimeout(1000)]);
-} finally {
-  context.off("request", onRequest);
-  context.off("response", onResponse);
-}
+if (await target.count() === 0) throw new Error("submit element index not found");
+await target.first().click();
 
 const pagesAfter = await context.pages();
 const newPage = pagesAfter.find(candidate => !pagesBefore.includes(candidate));
 if (newPage) await newPage.bringToFront();
-return {before_url:beforeURL, new_tab_opened:!!newPage, requests:[...requests.values()].map(r => ({url:r.url, method:r.method, resource_type:r.resourceType, status_code:r.statusCode, response_body:r.responseBody}))};`
+
+return {before_url:beforeURL, new_tab_opened:!!newPage};`
+	c.armSubmissionCapture(id)
+	defer c.clearSubmissionCapture(id)
 	var attempt types.SubmissionAttempt
 	if err := c.execute(ctx, id, code, &attempt); err != nil {
 		return types.SubmissionAttempt{}, err
 	}
+	if err := waitForSubmissionCapture(ctx); err != nil {
+		return types.SubmissionAttempt{}, err
+	}
+	attempt.NetworkEvents, attempt.NetworkEvidenceAvailable = c.finishSubmissionCapture(id)
 	return attempt, nil
 }
 

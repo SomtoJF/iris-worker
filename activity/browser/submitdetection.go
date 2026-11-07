@@ -7,9 +7,12 @@ import (
 )
 
 func convertSubmissionAttempt(attempt browsertype.SubmissionAttempt) ClickSubmitOutput {
-	out := ClickSubmitOutput{BeforeURL: attempt.BeforeURL, NewTabOpened: attempt.NewTabOpened, Requests: make([]CapturedRequest, len(attempt.Requests))}
+	out := ClickSubmitOutput{BeforeURL: attempt.BeforeURL, NewTabOpened: attempt.NewTabOpened, NetworkEvidenceAvailable: attempt.NetworkEvidenceAvailable, Requests: make([]CapturedRequest, len(attempt.Requests)), NetworkEvents: make([]NetworkEvent, len(attempt.NetworkEvents))}
 	for i, request := range attempt.Requests {
 		out.Requests[i] = CapturedRequest{URL: request.URL, Method: request.Method, ResourceType: request.ResourceType, StatusCode: request.StatusCode, ResponseBody: request.ResponseBody}
+	}
+	for i, event := range attempt.NetworkEvents {
+		out.NetworkEvents[i] = NetworkEvent{Sequence: event.Sequence, Timestamp: event.Timestamp, Kind: event.Kind, RequestID: event.RequestID, URL: event.URL, Method: event.Method, ResourceType: event.ResourceType, RequestBody: event.RequestBody, Status: event.Status, StatusText: event.StatusText, MIMEType: event.MIMEType, ResponseBody: event.ResponseBody, Truncated: event.Truncated}
 	}
 	return out
 }
@@ -29,15 +32,20 @@ func (a *Activity) ClickSubmitAndCapture(ctx context.Context, input ClickSubmitI
 		return ClickSubmitOutput{}, err
 	}
 	out := ClickSubmitOutput{
-		BeforeURL:    attempt.BeforeURL,
-		NewTabOpened: attempt.NewTabOpened,
-		Requests:     make([]CapturedRequest, len(attempt.Requests)),
+		BeforeURL:                attempt.BeforeURL,
+		NewTabOpened:             attempt.NewTabOpened,
+		NetworkEvidenceAvailable: attempt.NetworkEvidenceAvailable,
+		Requests:                 make([]CapturedRequest, len(attempt.Requests)),
+		NetworkEvents:            make([]NetworkEvent, len(attempt.NetworkEvents)),
 	}
 	for i, request := range attempt.Requests {
 		out.Requests[i] = CapturedRequest{
 			URL: request.URL, Method: request.Method, ResourceType: request.ResourceType,
 			StatusCode: request.StatusCode, ResponseBody: request.ResponseBody,
 		}
+	}
+	for i, event := range attempt.NetworkEvents {
+		out.NetworkEvents[i] = NetworkEvent{Sequence: event.Sequence, Timestamp: event.Timestamp, Kind: event.Kind, RequestID: event.RequestID, URL: event.URL, Method: event.Method, ResourceType: event.ResourceType, RequestBody: event.RequestBody, Status: event.Status, StatusText: event.StatusText, MIMEType: event.MIMEType, ResponseBody: event.ResponseBody, Truncated: event.Truncated}
 	}
 	return out, nil
 }

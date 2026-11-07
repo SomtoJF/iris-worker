@@ -1,5 +1,7 @@
 package types
 
+import "time"
+
 type ApplicationBrowserID string
 
 type MutationNotExecutedError struct {
@@ -67,12 +69,17 @@ type FieldInput struct {
 }
 
 type Captcha struct {
-	Type      string            `json:"type"`
-	SiteKey   string            `json:"site_key"`
-	PageURL   string            `json:"page_url"`
-	Action    string            `json:"action"`
-	Invisible bool              `json:"invisible"`
-	Extra     map[string]string `json:"extra"`
+	Type        string            `json:"type"`
+	Status      string            `json:"status,omitempty"`
+	SiteKey     string            `json:"site_key"`
+	PageURL     string            `json:"page_url"`
+	Action      string            `json:"action"`
+	Invisible   bool              `json:"invisible"`
+	Extra       map[string]string `json:"extra"`
+	TaskID      string            `json:"task_id,omitempty"`
+	ChallengeID string            `json:"challenge_id,omitempty"`
+	ErrorCode   string            `json:"error_code,omitempty"`
+	Timestamp   time.Time         `json:"timestamp,omitempty"`
 }
 
 type CaptchaResult struct {
@@ -87,10 +94,28 @@ type CapturedRequest struct {
 	ResponseBody string `json:"response_body"`
 }
 
+type NetworkEvent struct {
+	Sequence     int64     `json:"sequence"`
+	Timestamp    time.Time `json:"timestamp"`
+	Kind         string    `json:"kind"`
+	RequestID    string    `json:"request_id"`
+	URL          string    `json:"url"`
+	Method       string    `json:"method"`
+	ResourceType string    `json:"resource_type"`
+	RequestBody  string    `json:"request_body,omitempty"`
+	Status       int       `json:"status,omitempty"`
+	StatusText   string    `json:"status_text,omitempty"`
+	MIMEType     string    `json:"mime_type,omitempty"`
+	ResponseBody string    `json:"response_body,omitempty"`
+	Truncated    bool      `json:"truncated,omitempty"`
+}
+
 type SubmissionAttempt struct {
-	BeforeURL    string            `json:"before_url"`
-	NewTabOpened bool              `json:"new_tab_opened"`
-	Requests     []CapturedRequest `json:"requests"`
+	BeforeURL                string            `json:"before_url"`
+	NewTabOpened             bool              `json:"new_tab_opened"`
+	Requests                 []CapturedRequest `json:"requests"`
+	NetworkEvents            []NetworkEvent    `json:"network_events"`
+	NetworkEvidenceAvailable bool              `json:"network_evidence_available"`
 }
 
 type SubmissionState struct {

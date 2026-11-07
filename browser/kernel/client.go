@@ -12,12 +12,14 @@ import (
 	"github.com/SomtoJF/iris-worker/initializers/fs"
 	kernelsdk "github.com/kernel/kernel-go-sdk"
 	"github.com/kernel/kernel-go-sdk/option"
+	"github.com/kernel/kernel-go-sdk/packages/ssestream"
 )
 
 const (
 	defaultTimeoutSeconds = 60 * 2 // timeout after 2 minutes of inactivity
 	cleanupTimeout        = 30 * time.Second
 	profileLeaseBuffer    = 5 * time.Minute
+	humanTypingDelayMs    = 100
 )
 
 type Config struct {
@@ -27,10 +29,15 @@ type Config struct {
 }
 
 type KernelBrowserClient struct {
-	api          kernelAPI
-	sessionStore types.SessionStore
-	tempFS       *fs.TemporaryFileSystem
-	locks        sync.Map
+	api           kernelAPI
+	sessionStore  types.SessionStore
+	tempFS        *fs.TemporaryFileSystem
+	locks         sync.Map
+	telemetryMu   sync.RWMutex
+	telemetry     map[types.ApplicationBrowserID]types.Captcha
+	captures      map[types.ApplicationBrowserID]*submissionCapture
+	telemetryUp   map[types.ApplicationBrowserID]bool
+	monitorCancel map[types.ApplicationBrowserID]context.CancelFunc
 }
 
 type kernelAPI interface {
@@ -44,6 +51,32 @@ type kernelAPI interface {
 }
 
 type sdkAPI struct{ client kernelsdk.Client }
+
+type telemetryStream interface {
+	Next() bool
+	Current() kernelsdk.BrowserTelemetryStreamResponse
+	Err() error
+	Close() error
+}
+
+type sdkTelemetryStream struct {
+	stream *ssestream.Stream[kernelsdk.BrowserTelemetryStreamResponse]
+}
+
+func (s sdkTelemetryStream) Next() bool { return s.stream.Next() }
+func (s sdkTelemetryStream) Current() kernelsdk.BrowserTelemetryStreamResponse {
+	return s.stream.Current()
+}
+func (s sdkTelemetryStream) Err() error   { return s.stream.Err() }
+func (s sdkTelemetryStream) Close() error { return s.stream.Close() }
+
+type telemetryAPI interface {
+	streamTelemetry(context.Context, string) telemetryStream
+}
+
+type computerAPI interface {
+	typeText(context.Context, string, string, int64) error
+}
 
 func (a sdkAPI) newBrowser(ctx context.Context, params kernelsdk.BrowserNewParams) (*kernelsdk.BrowserNewResponse, error) {
 	return a.client.Browsers.New(ctx, params)
@@ -73,6 +106,17 @@ func (a sdkAPI) upsertVault(ctx context.Context, name string) (*kernelsdk.Vault,
 	return a.client.Vaults.Upsert(ctx, kernelsdk.VaultUpsertParams{Name: name})
 }
 
+func (a sdkAPI) streamTelemetry(ctx context.Context, id string) telemetryStream {
+	return sdkTelemetryStream{stream: a.client.Browsers.Telemetry.StreamStreaming(ctx, id, kernelsdk.BrowserTelemetryStreamParams{})}
+}
+
+func (a sdkAPI) typeText(ctx context.Context, id, text string, delay int64) error {
+	return a.client.Browsers.Computer.TypeText(ctx, id, kernelsdk.BrowserComputerTypeTextParams{
+		Text:  text,
+		Delay: kernelsdk.Int(delay),
+	})
+}
+
 func NewKernelBrowserClient(cfg Config) (*KernelBrowserClient, error) {
 	if cfg.APIKey == "" {
 		return nil, errors.New("kernel API key is required")
@@ -88,7 +132,7 @@ func NewKernelBrowserClient(cfg Config) (*KernelBrowserClient, error) {
 }
 
 func newKernelBrowserClient(cfg Config, api kernelAPI) *KernelBrowserClient {
-	return &KernelBrowserClient{api: api, sessionStore: cfg.SessionStore, tempFS: cfg.TempFS}
+	return &KernelBrowserClient{api: api, sessionStore: cfg.SessionStore, tempFS: cfg.TempFS, telemetry: make(map[types.ApplicationBrowserID]types.Captcha), captures: make(map[types.ApplicationBrowserID]*submissionCapture), telemetryUp: make(map[types.ApplicationBrowserID]bool), monitorCancel: make(map[types.ApplicationBrowserID]context.CancelFunc)}
 }
 
 func (c *KernelBrowserClient) GetBrowserProvider() string { return types.BrowserProviderKernel }
@@ -117,6 +161,7 @@ func (c *KernelBrowserClient) StartBrowser(ctx context.Context, id types.Applica
 					return safeError("clear expired Kernel browser session", err)
 				}
 			} else {
+				c.startTelemetry(id, ref.ProviderSessionID)
 				return c.navigateInitial(ctx, id, opts.StartingURL)
 			}
 		}
@@ -203,6 +248,7 @@ func (c *KernelBrowserClient) StartBrowser(ctx context.Context, id types.Applica
 			wrapCleanupError("clear incomplete Kernel browser record", safeError("clear incomplete Kernel browser record", clearErr)),
 		)
 	}
+	c.startTelemetry(id, created.SessionID)
 	keepLease = leaseAcquired
 	return c.navigateInitial(ctx, id, opts.StartingURL)
 }
@@ -212,6 +258,12 @@ func browserParams(startingURL string) kernelsdk.BrowserNewParams {
 		Headless:       kernelsdk.Bool(false),
 		Stealth:        kernelsdk.Bool(true),
 		TimeoutSeconds: kernelsdk.Int(defaultTimeoutSeconds),
+		Telemetry: kernelsdk.BrowserNewParamsTelemetry{
+			Enabled: kernelsdk.Bool(true),
+			Browser: kernelsdk.BrowserTelemetryCategoriesConfigParam{
+				Network: kernelsdk.BrowserTelemetryCategoryConfigParam{Enabled: kernelsdk.Bool(true)},
+			},
+		},
 	}
 	if startingURL != "" {
 		params.StartURL = kernelsdk.String(startingURL)
@@ -299,6 +351,7 @@ func (c *KernelBrowserClient) CloseBrowser(ctx context.Context, id types.Applica
 	if ref.Provider != types.BrowserProviderKernel {
 		return fmt.Errorf("application browser session belongs to provider %q", ref.Provider)
 	}
+	c.stopTelemetry(id)
 	if err := c.api.deleteBrowser(cleanupCtx, ref.ProviderSessionID); err != nil && !isNotFound(err) {
 		return safeSDKError("delete Kernel browser session", err)
 	}
@@ -306,6 +359,126 @@ func (c *KernelBrowserClient) CloseBrowser(ctx context.Context, id types.Applica
 		return safeError("clear Kernel browser session", err)
 	}
 	return c.releaseProfileLease(cleanupCtx, id, ref)
+}
+
+func (c *KernelBrowserClient) startTelemetry(id types.ApplicationBrowserID, sessionID string) {
+	api, ok := c.api.(telemetryAPI)
+	if !ok {
+		return
+	}
+	c.stopTelemetry(id)
+	ctx, cancel := context.WithCancel(context.Background())
+	c.telemetryMu.Lock()
+	c.monitorCancel[id] = cancel
+	c.telemetry[id] = types.Captcha{Status: "unknown"}
+	c.telemetryUp[id] = false
+	c.telemetryMu.Unlock()
+	go c.consumeTelemetry(ctx, id, sessionID, api)
+}
+
+func (c *KernelBrowserClient) stopTelemetry(id types.ApplicationBrowserID) {
+	c.telemetryMu.Lock()
+	if cancel := c.monitorCancel[id]; cancel != nil {
+		cancel()
+	}
+	delete(c.monitorCancel, id)
+	delete(c.telemetry, id)
+	delete(c.telemetryUp, id)
+	if capture := c.captures[id]; capture != nil {
+		capture.active = false
+		capture.events = nil
+	}
+	delete(c.captures, id)
+	c.telemetryMu.Unlock()
+}
+
+func (c *KernelBrowserClient) consumeTelemetry(ctx context.Context, id types.ApplicationBrowserID, sessionID string, api telemetryAPI) {
+	backoff := time.Second
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		stream := api.streamTelemetry(ctx, sessionID)
+		if stream == nil {
+			c.setTelemetryAvailable(id, false)
+			c.setTelemetryStatus(id, "unknown")
+			return
+		}
+		c.setTelemetryAvailable(id, true)
+		for stream.Next() {
+			c.applyTelemetryEvent(id, stream.Current())
+		}
+		_ = stream.Close()
+		c.setTelemetryStatus(id, "unknown")
+		c.setTelemetryAvailable(id, false)
+		if ctx.Err() != nil {
+			return
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		if backoff < 30*time.Second {
+			backoff *= 2
+			if backoff > 30*time.Second {
+				backoff = 30 * time.Second
+			}
+		}
+	}
+}
+
+func (c *KernelBrowserClient) setTelemetryAvailable(id types.ApplicationBrowserID, available bool) {
+	c.telemetryMu.Lock()
+	defer c.telemetryMu.Unlock()
+	c.telemetryUp[id] = available
+}
+
+func (c *KernelBrowserClient) setTelemetryStatus(id types.ApplicationBrowserID, status string) {
+	c.telemetryMu.Lock()
+	defer c.telemetryMu.Unlock()
+	state := c.telemetry[id]
+	state.Status = status
+	if status == "unknown" {
+		state.Timestamp = time.Now().UTC()
+	}
+	c.telemetry[id] = state
+}
+
+func (c *KernelBrowserClient) telemetryState(id types.ApplicationBrowserID) (types.Captcha, bool) {
+	c.telemetryMu.RLock()
+	defer c.telemetryMu.RUnlock()
+	state, ok := c.telemetry[id]
+	return state, ok
+}
+
+func (c *KernelBrowserClient) applyTelemetryEvent(id types.ApplicationBrowserID, response kernelsdk.BrowserTelemetryStreamResponse) {
+	event := response.Event
+	c.captureNetworkEvent(id, response)
+	state, _ := c.telemetryState(id)
+	state.Timestamp = time.UnixMicro(event.Ts).UTC()
+	switch event.Type {
+	case "captcha_solve_started":
+		item := event.AsCaptchaSolveStarted()
+		state.Status, state.Type, state.TaskID, state.ChallengeID = "solving", item.Data.CaptchaType, item.Data.TaskID, item.Data.ChallengeID
+	case "captcha_solve_result":
+		item := event.AsCaptchaSolveResult()
+		state.Status, state.Type, state.TaskID, state.ChallengeID, state.ErrorCode = "clear", item.Data.CaptchaType, item.Data.TaskID, item.Data.ChallengeID, item.Data.ErrorCode
+		if item.Data.Status != "success" {
+			state.Status = "failed"
+		}
+	case "captcha_challenge_result":
+		item := event.AsCaptchaChallengeResult()
+		state.Status, state.Type, state.ChallengeID = "visible", item.Data.CaptchaType, item.Data.ChallengeID
+		if item.Data.Status == "solved" {
+			state.Status = "clear"
+		}
+	}
+	c.telemetryMu.Lock()
+	c.telemetry[id] = state
+	c.telemetryMu.Unlock()
 }
 
 func (c *KernelBrowserClient) releaseProfileLease(ctx context.Context, id types.ApplicationBrowserID, ref types.SessionRef) error {

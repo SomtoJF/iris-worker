@@ -99,7 +99,7 @@ func withRetryableOptions(ctx workflow.Context) workflow.Context {
 // A client-side validation failure fires no submit request, so a captured
 // 2xx/3xx submit-shaped request with no validation errors is trustworthy.
 func decideDeterministically(clickOut browser.ClickSubmitOutput, verifyOut browser.VerifySubmissionStateOutput) (map[string]interface{}, bool) {
-	best := bestSubmitRequest(clickOut.Requests)
+	best := bestSubmitRequest(clickOut)
 	hasValidationErrors := len(verifyOut.ValidationErrors) > 0
 
 	if best != nil && best.StatusCode >= 200 && best.StatusCode < 400 && !hasValidationErrors {
@@ -128,7 +128,40 @@ func decideDeterministically(clickOut browser.ClickSubmitOutput, verifyOut brows
 
 // bestSubmitRequest prefers document navigations (classic form POST) over
 // XHR/fetch, and later requests over earlier ones.
-func bestSubmitRequest(requests []browser.CapturedRequest) *browser.CapturedRequest {
+func bestSubmitRequest(clickOut browser.ClickSubmitOutput) *browser.CapturedRequest {
+	if len(clickOut.NetworkEvents) > 0 {
+		return bestTelemetryRequest(clickOut.NetworkEvents)
+	}
+	return bestCapturedRequest(clickOut.Requests)
+}
+
+func bestTelemetryRequest(events []browser.NetworkEvent) *browser.CapturedRequest {
+	requests := make(map[string]browser.NetworkEvent)
+	var best *browser.CapturedRequest
+	for _, event := range events {
+		if event.Kind == "request" {
+			requests[event.RequestID] = event
+			continue
+		}
+		if event.Kind != "response" {
+			continue
+		}
+		request := requests[event.RequestID]
+		if event.RequestID != "" && request.RequestID == "" {
+			continue
+		}
+		candidate := &browser.CapturedRequest{URL: event.URL, Method: event.Method, ResourceType: event.ResourceType, StatusCode: event.Status, ResponseBody: event.ResponseBody}
+		if request.URL != "" {
+			candidate.URL, candidate.Method, candidate.ResourceType = request.URL, request.Method, request.ResourceType
+		}
+		if best == nil || candidate.ResourceType == "Document" || best.ResourceType != "Document" {
+			best = candidate
+		}
+	}
+	return best
+}
+
+func bestCapturedRequest(requests []browser.CapturedRequest) *browser.CapturedRequest {
 	var best *browser.CapturedRequest
 	for i := range requests {
 		req := &requests[i]
@@ -146,7 +179,7 @@ func decideWithLLM(ctx workflow.Context, input SubmitApplicationWorkflowInput, c
 	ctx = withRetryableOptions(ctx)
 
 	systemPrompt := "You are verifying whether a job application was successfully submitted after the submit button was clicked. " +
-		"You are given the network requests captured during the click, and the state of the page afterwards. " +
+		"You are given all network telemetry captured during the click, and the state of the page afterwards. " +
 		"A captured submit request with a 2xx/3xx status strongly suggests success. " +
 		"Visible validation errors strongly suggest failure. " +
 		"A URL change or new tab alone does NOT prove success. Be conservative: only report success if the evidence supports it."
@@ -174,9 +207,16 @@ func decideWithLLM(ctx workflow.Context, input SubmitApplicationWorkflowInput, c
 }
 
 func buildLLMEvidence(clickOut browser.ClickSubmitOutput, verifyOut browser.VerifySubmissionStateOutput) string {
-	evidence := "Network requests captured during submit click:\n"
-	if len(clickOut.Requests) == 0 {
+	evidence := "Network telemetry captured during submit click:\n"
+	if !clickOut.NetworkEvidenceAvailable && len(clickOut.NetworkEvents) == 0 {
+		evidence += "NETWORK EVIDENCE UNAVAILABLE\n"
+	}
+	if len(clickOut.NetworkEvents) == 0 && len(clickOut.Requests) == 0 {
 		evidence += "(none)\n"
+	}
+	for _, event := range clickOut.NetworkEvents {
+		evidence += fmt.Sprintf("- seq %d %s request_id=%s %s %s (%s) status=%d %s %s body=%s truncated=%t\n",
+			event.Sequence, event.Kind, event.RequestID, event.Method, event.URL, event.ResourceType, event.Status, event.StatusText, event.MIMEType, event.ResponseBody, event.Truncated)
 	}
 	for _, req := range clickOut.Requests {
 		evidence += fmt.Sprintf("- %s %s (%s) -> status %d\n  response body: %s\n",

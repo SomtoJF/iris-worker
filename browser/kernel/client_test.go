@@ -32,6 +32,18 @@ type testKernelAPI struct {
 	vaultUpserts []string
 }
 
+type computerTestKernelAPI struct {
+	*testKernelAPI
+	typedText  string
+	typedID    string
+	typedDelay int64
+}
+
+func (a *computerTestKernelAPI) typeText(_ context.Context, id, text string, delay int64) error {
+	a.typedID, a.typedText, a.typedDelay = id, text, delay
+	return nil
+}
+
 func (a *testKernelAPI) newBrowser(_ context.Context, params kernelsdk.BrowserNewParams) (*kernelsdk.BrowserNewResponse, error) {
 	a.newCalls++
 	a.newParams = params
@@ -193,6 +205,51 @@ func TestNewKernelBrowserClientRequiresAPIKey(t *testing.T) {
 	_, err := NewKernelBrowserClient(Config{SessionStore: &testSessionStore{}, TempFS: filesystem})
 	if err == nil || !strings.Contains(err.Error(), "API key") {
 		t.Fatalf("expected missing API key error, got %v", err)
+	}
+}
+
+func TestKernelTelemetryStateTransitions(t *testing.T) {
+	client := newKernelBrowserClient(Config{SessionStore: &testSessionStore{}, TempFS: fs.NewTemporaryFilesystem()}, &testKernelAPI{})
+	t.Cleanup(client.tempFS.Cleanup)
+	id := types.ApplicationBrowserID("application-1")
+	client.telemetryMu.Lock()
+	client.telemetry[id] = types.Captcha{Status: "unknown"}
+	client.telemetryMu.Unlock()
+	for _, raw := range []string{
+		`{"seq":1,"event":{"type":"captcha_solve_started","category":"captcha","ts":1000000,"data":{"captcha_type":"turnstile","task_id":"task-1","challenge_id":"challenge-1"}}}`,
+		`{"seq":2,"event":{"type":"captcha_solve_result","category":"captcha","ts":2000000,"data":{"captcha_type":"turnstile","task_id":"task-1","challenge_id":"challenge-1","status":"failure","error_code":"ERROR_CAPTCHA_UNSOLVABLE"}}}`,
+	} {
+		var event kernelsdk.BrowserTelemetryStreamResponse
+		if err := json.Unmarshal([]byte(raw), &event); err != nil {
+			t.Fatal(err)
+		}
+		client.applyTelemetryEvent(id, event)
+	}
+	state, ok := client.telemetryState(id)
+	if !ok || state.Status != "failed" || state.TaskID != "task-1" || state.ErrorCode != "ERROR_CAPTCHA_UNSOLVABLE" || state.Type != "turnstile" {
+		t.Fatalf("unexpected telemetry state: %+v, present=%t", state, ok)
+	}
+	client.setTelemetryStatus(id, "unknown")
+	state, _ = client.telemetryState(id)
+	if state.Status != "unknown" {
+		t.Fatalf("disconnect did not mark state unknown: %+v", state)
+	}
+}
+
+func TestKernelTypeUsesComputerHumanLikeTyping(t *testing.T) {
+	store := &testSessionStore{ref: types.SessionRef{ProviderSessionID: "kernel-session-1", Provider: types.BrowserProviderKernel, Status: "active"}, found: true}
+	api := &computerTestKernelAPI{testKernelAPI: &testKernelAPI{}}
+	client := newKernelBrowserClient(Config{SessionStore: store, TempFS: fs.NewTemporaryFilesystem()}, api)
+	t.Cleanup(client.tempFS.Cleanup)
+
+	if err := client.TypeSelector(context.Background(), "application-1", types.FieldInput{Selector: "#name", Text: "Ada Lovelace", Replace: true}); err != nil {
+		t.Fatalf("TypeSelector: %v", err)
+	}
+	if api.typedID != "kernel-session-1" || api.typedText != "Ada Lovelace" || api.typedDelay != humanTypingDelayMs {
+		t.Fatalf("unexpected computer typing call: id=%q text=%q delay=%d", api.typedID, api.typedText, api.typedDelay)
+	}
+	if len(api.executed) != 1 || !strings.Contains(api.executed[0], `Control+A`) {
+		t.Fatalf("replace did not select existing text: %v", api.executed)
 	}
 }
 
