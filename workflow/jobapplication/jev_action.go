@@ -77,7 +77,7 @@ func decideJevAction(s *agentLoopState, shot browser.TakeScreenshotOutput) (jevA
 				"none":        "take no action because the page needs another observation",
 				"handoff_llm": "the action is open-ended, ambiguous, unsupported, or needs the LLM planner",
 			}},
-			"target_index":  {Type: "choice", Instructions: "Return the current tagged node index for the single target. Return -1 for scroll, none, or handoff_llm.", Criteria: "integer"},
+			"target_index":  {Type: "choice", Instructions: "Return the current tagged node index for the single target. Return -1 for scroll, none, or handoff_llm.", Criteria: targetIndexChoices(shot)},
 			"profile_field": {Type: "choice", Instructions: "Return exactly one trusted profile field name for type, or none for every other action.", Criteria: profileFieldChoices()},
 		},
 		IdUser: s.input.IdUser, IdJobApplication: &s.input.IdJobApplication,
@@ -212,8 +212,41 @@ func sleepAfterJevAction(ctx workflow.Context) error {
 	return nil
 }
 
-func profileFieldChoices() []string {
-	return []string{"first_name", "last_name", "email", "phone", "address", "city", "state", "zip", "country_of_residence", "gender", "date_of_birth", "salary_min", "salary_max", "salary_currency", "linkedin_url", "portfolio_link", "notice_period_days", "none"}
+func targetIndexChoices(shot browser.TakeScreenshotOutput) map[string]string {
+	choices := map[string]string{
+		"-1": "No target: scroll, none, or handoff_llm",
+	}
+	for _, node := range shot.TaggedNodes {
+		description := strings.TrimSpace(node.Description)
+		if description == "" {
+			description = fmt.Sprintf("Visible %s control", node.Role)
+		}
+		choices[strconv.Itoa(node.Index)] = description
+	}
+	return choices
+}
+
+func profileFieldChoices() map[string]string {
+	return map[string]string{
+		"first_name":           "Candidate first name",
+		"last_name":            "Candidate last name",
+		"email":                "Candidate email",
+		"phone":                "Candidate phone number",
+		"address":              "Candidate address",
+		"city":                 "Candidate city",
+		"state":                "Candidate state or region",
+		"zip":                  "Candidate postal code",
+		"country_of_residence": "Candidate country of residence",
+		"gender":               "Candidate gender",
+		"date_of_birth":        "Candidate date of birth",
+		"salary_min":           "Candidate minimum salary",
+		"salary_max":           "Candidate maximum salary",
+		"salary_currency":      "Candidate salary currency",
+		"linkedin_url":         "Candidate LinkedIn URL",
+		"portfolio_link":       "Candidate portfolio URL",
+		"notice_period_days":   "Candidate notice period in days",
+		"none":                 "No profile field",
+	}
 }
 
 func resolveJevProfileValue(field string, profile jobapplicationprofile.UserProfile) string {

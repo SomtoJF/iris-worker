@@ -63,12 +63,14 @@ const snapshot = await page.evaluate(() => {
     const name = el.getAttribute("aria-label") || label || el.getAttribute("placeholder") || el.getAttribute("title") || el.innerText || el.textContent || el.getAttribute("name") || "";
 
     const role = roleOf(el);
-    const value = role === "password" ? "<redacted>" : (el.value || null);
+    const rawValue = el.value;
+    const value = role === "password" ? "<redacted>" : (rawValue == null ? null : String(rawValue));
     return {index, description:name.trim().slice(0,500), name:name.trim().slice(0,500), label:label.trim().slice(0,500), selector:selectorOf(el), submit:isFinalSubmit(el, name, label), x:r.x, y:r.y, width:r.width, height:r.height, role, value, required:typeof el.required === "boolean" ? el.required : null, checked:typeof el.checked === "boolean" ? String(el.checked) : null};
   });
   const files = [...document.querySelectorAll('input[type="file"]')].filter(visible).map((el, index) => {
     const label = labelOf(el) || el.getAttribute("aria-label") || null;
-    return {index, html:el.outerHTML, name:el.getAttribute("name") || "", label, value:el.value || null, selector:selectorOf(el)};
+    const rawValue = el.value;
+    return {index, html:el.outerHTML, name:el.getAttribute("name") || "", label, value:rawValue == null ? null : String(rawValue), selector:selectorOf(el)};
   });
   const alerts = [...document.querySelectorAll('[role="alert"],[aria-live="assertive"]')].some(visible);
   return {nodes, files, current_url:location.href, has_visible_alerts:alerts};

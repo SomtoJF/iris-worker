@@ -425,9 +425,6 @@ func runAgentIteration(s *agentLoopState, iteration int) error {
 	if err != nil {
 		return err
 	}
-	if err := waitForCaptchaReady(s.sessionCtx, s.workflowID); err != nil {
-		return newJobAppError(err, "Failed to wait for captcha", "We couldn't continue because a security check did not clear")
-	}
 
 	handled, err := submitIfReady(s, shot)
 	if err != nil || handled {
