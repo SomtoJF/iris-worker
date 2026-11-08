@@ -143,6 +143,9 @@ func submitIfReady(s *agentLoopState, shot browser.TakeScreenshotOutput) (bool, 
 	if workflow.GetVersion(s.ctx, "jev-decides-submit", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
 		return false, nil
 	}
+	if err := waitForCaptchaReady(s.sessionCtx, s.workflowID); err != nil {
+		return true, err
+	}
 	index, ready := decideSubmit(s, shot)
 	if !ready {
 		return false, nil

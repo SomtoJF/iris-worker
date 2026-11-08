@@ -37,6 +37,9 @@ func runJevFlow(s *agentLoopState, iteration int, shot browser.TakeScreenshotOut
 		"structured_filled", fillResult.StructuredFieldsFilled,
 		"failed_structured", len(fillResult.FailedStructured),
 	)
+	if err := waitForCaptchaReady(s.sessionCtx, s.workflowID); err != nil {
+		return nil, err
+	}
 
 	newShot, err := takeScreenshot(s.sessionCtx, s.workflowID, fmt.Sprintf("screenshot_%d_postdeterministic.png", iteration))
 	if err != nil {
@@ -45,7 +48,15 @@ func runJevFlow(s *agentLoopState, iteration int, shot browser.TakeScreenshotOut
 
 	openEnded := filterClassifiedFieldsForPlanner(classified)
 	requiredFields := extractRequiredFieldsFromClassified(openEnded, newShot.TaggedNodes)
+	if fillResult.PendingSelectionIndex != nil {
+		for _, node := range newShot.TaggedNodes {
+			if node.Index == *fillResult.PendingSelectionIndex {
+				requiredFields = append(requiredFields, node)
+				break
+			}
+		}
+	}
 	logger.Info("Filtered required fields after deterministic fill", "count", len(requiredFields))
 
-	return &loopStep{Screenshot: newShot, RequiredFields: requiredFields}, nil
+	return &loopStep{Screenshot: newShot, RequiredFields: requiredFields, PendingSelectionIdx: fillResult.PendingSelectionIndex}, nil
 }

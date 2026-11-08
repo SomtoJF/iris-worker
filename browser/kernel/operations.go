@@ -36,7 +36,7 @@ func (c *KernelBrowserClient) ScreenshotForLLM(ctx context.Context, id types.App
 ` + pagePrelude + `
 const snapshot = await page.evaluate(() => {
   const visible = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !el.disabled && el.getAttribute("aria-disabled") !== "true"; };
-  const candidates = [...document.querySelectorAll('button,input,textarea,select,a,[role="button"],[role="textbox"],[role="checkbox"],[role="radio"],[role="combobox"],[role="switch"],[contenteditable="true"]')].filter(visible);
+  const candidates = [...document.querySelectorAll('button,input,textarea,select,a,[role="button"],[role="textbox"],[role="checkbox"],[role="radio"],[role="combobox"],[role="option"],[role="menuitem"],[role="switch"],[contenteditable="true"]')].filter(visible);
   const roleOf = (el) => {
     const role = el.getAttribute("role");
     if (role) return role;

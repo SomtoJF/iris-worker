@@ -421,6 +421,16 @@ func (a *Activity) TypeMultiple(ctx context.Context, input TypeMultipleInput) er
 			continue
 		}
 
+		if i < len(input.Fields)-1 && shouldInspectAutocomplete(field) {
+			screenshot, screenshotErr := a.client.ScreenshotForLLM(ctx, id, fmt.Sprintf("type_multiple_%s_%d.png", activityID, i))
+			if screenshotErr != nil {
+				return fmt.Errorf("inspect page after field %d: %w", i, screenshotErr)
+			}
+			if hasLiveAutocomplete(screenshot) {
+				return nil
+			}
+		}
+
 		if i < len(input.Fields)-1 {
 			time.Sleep(150 * time.Millisecond)
 		}
@@ -435,6 +445,28 @@ func (a *Activity) TypeMultiple(ctx context.Context, input TypeMultipleInput) er
 		return fmt.Errorf("%s", msg)
 	}
 	return nil
+}
+
+func shouldInspectAutocomplete(field FieldInput) bool {
+	if field.Target == nil {
+		return false
+	}
+	switch strings.ToLower(field.Target.Role) {
+	case "textbox", "searchbox", "textarea", "combobox":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasLiveAutocomplete(screenshot browsertype.Screenshot) bool {
+	for _, node := range screenshot.TaggedNodes {
+		switch strings.ToLower(node.Role) {
+		case "option", "listbox":
+			return true
+		}
+	}
+	return false
 }
 
 func (a *Activity) TypeUserActionSecure(ctx context.Context, input SecureTypeInput) error {

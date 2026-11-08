@@ -16,6 +16,39 @@ import (
 // that won't clear can't spin forever.
 const maxCaptchaVerifyAttempts = 2
 
+const (
+	captchaWaitInterval = 5 * time.Second
+	maxCaptchaWait      = 60 * time.Second
+)
+
+// waitForCaptchaReady makes the live provider state a durable workflow gate.
+// The activity performs a fresh DOM fallback when telemetry is unavailable.
+func waitForCaptchaReady(ctx workflow.Context, workflowID string) error {
+	deadline := workflow.Now(ctx).Add(maxCaptchaWait)
+	for {
+		detected, err := detectCaptcha(ctx, workflowID)
+		if err != nil {
+			return err
+		}
+		switch detected.Status {
+		case "solving":
+			if !workflow.Now(ctx).Before(deadline) {
+				return temporal.NewNonRetryableApplicationError("captcha solve timed out", "CaptchaSolveTimeout", nil)
+			}
+			timer := workflow.NewTimer(ctx, captchaWaitInterval)
+			if err := timer.Get(ctx, nil); err != nil {
+				return err
+			}
+			continue
+		case "failed":
+			return temporal.NewNonRetryableApplicationError("Kernel captcha solve failed", "CaptchaSolveFailed", nil)
+		case "visible":
+			return temporal.NewNonRetryableApplicationError("manual CAPTCHA challenge requires intervention", "CaptchaHumanHandoff", nil)
+		}
+		return nil
+	}
+}
+
 // maybeSolveCaptcha detects a captcha on the current page and, if present, solves
 // it in-process on sessionCtx so browser activities stay sticky to the worker that
 // owns activeSessions. CapSolver/LLM also run on sessionCtx (same worker is fine;

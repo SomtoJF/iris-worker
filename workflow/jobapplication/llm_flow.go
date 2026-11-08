@@ -28,9 +28,13 @@ type agentLoopState struct {
 
 // loopStep is what the planner sees for one iteration.
 type loopStep struct {
-	Screenshot     browser.TakeScreenshotOutput
-	RequiredFields []browser.SerializableTaggedNode
+	Screenshot          browser.TakeScreenshotOutput
+	RequiredFields      []browser.SerializableTaggedNode
+	PendingSelectionIdx *int
 }
+
+const jevActionSleepMin = 1
+const jevActionSleepMax = 3
 
 // runLLMFlow hands all required fields to the planner.
 func runLLMFlow(shot browser.TakeScreenshotOutput) *loopStep {
@@ -51,6 +55,7 @@ func (s *agentLoopState) buildPlannerRequest(step *loopStep) PlannerRequest {
 		UserResumePath:             s.session.ResumePath,
 		UserProfileJSON:            s.session.UserProfileJSON,
 		RequiredFields:             step.RequiredFields,
+		PendingSelectionIndex:      step.PendingSelectionIdx,
 		CurrentDate:                workflow.Now(s.cancelCtx).Format("2006-01-02"),
 		UserActionID:               s.session.UserActionResult.IdExternal.String(),
 		UserActionResultCiphertext: s.session.UserActionResult.Ciphertext,
@@ -77,6 +82,9 @@ func (s *agentLoopState) recordQuestionsAnswered(resp PlannerResponse) {
 }
 
 func (s *agentLoopState) runToolCall(step *loopStep, toolCall ToolCall) error {
+	if err := waitForCaptchaReady(s.sessionCtx, s.workflowID); err != nil {
+		return newJobAppError(err, "Failed to wait for captcha", "We couldn't continue because a security check did not clear")
+	}
 	toolResult := executeToolCall(
 		s.sessionCtx,
 		s.workflowID,
@@ -108,6 +116,9 @@ func (s *agentLoopState) runToolCall(step *loopStep, toolCall ToolCall) error {
 
 // planAndAct asks the planner for the next action and executes it.
 func planAndAct(s *agentLoopState, step *loopStep) error {
+	if err := waitForCaptchaReady(s.sessionCtx, s.workflowID); err != nil {
+		return newJobAppError(err, "Failed to wait for captcha", "We couldn't continue because a security check did not clear")
+	}
 	resp, err := planNextAction(s.cancelCtx, s.buildPlannerRequest(step))
 	if err != nil {
 		return newJobAppError(err, "Failed to plan next action", "We couldn't continue the application because we failed to plan the next step")

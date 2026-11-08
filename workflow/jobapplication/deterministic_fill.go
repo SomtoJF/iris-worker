@@ -17,6 +17,7 @@ type DeterministicFillResult struct {
 	StructuredFieldsFilled int
 	FailedResumeFill       bool
 	FailedStructured       []string // List of structured field labels that failed
+	PendingSelectionIndex  *int
 }
 
 // fillDeterministicFields fills resume + structured fields without calling the LLM.
@@ -131,12 +132,20 @@ func fillDeterministicFields(
 			} else {
 				result.StructuredFieldsFilled++
 				filled.mark(fieldKey)
+				if field.Role == "combobox" {
+					index := field.Index
+					result.PendingSelectionIndex = &index
+					break
+				}
 			}
 
 		case FieldTypeOpenEnded, FieldTypeIgnore:
 			// Skip; let LLM handle these
 			logger.Debug("Skipping non-deterministic field", "field_index", field.Index, "type", field.Type)
 			continue
+		}
+		if result.PendingSelectionIndex != nil {
+			break
 		}
 
 		// wait a random number of seconds between 1 and 5 to simulate human-like delay

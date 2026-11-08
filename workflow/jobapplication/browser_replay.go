@@ -29,6 +29,9 @@ func replayBrowserMutations(ctx workflow.Context, workflowID string, userID, app
 			// Selector replay is new-only. Historical/index-only rows are skipped.
 			continue
 		}
+		if err := waitForCaptchaReady(ctx, workflowID); err != nil {
+			return fmt.Errorf("captcha before replay mutation %d: %w", mutation.IdBrowserMutationChangelog, err)
+		}
 		if err := workflow.ExecuteActivity(ctx, "ReplayBrowserMutation", browseractivity.ReplayBrowserMutationInput{
 			WorkflowID: workflowID,
 			MutationID: mutation.IdBrowserMutationChangelog,
@@ -54,6 +57,9 @@ func replayBrowserMutations(ctx workflow.Context, workflowID string, userID, app
 }
 
 func takeReplayScreenshot(ctx workflow.Context, workflowID string, mutationID uint) (browseractivity.TakeScreenshotOutput, error) {
+	if err := waitForCaptchaReady(ctx, workflowID); err != nil {
+		return browseractivity.TakeScreenshotOutput{}, fmt.Errorf("captcha before replay screenshot %d: %w", mutationID, err)
+	}
 	var screenshot browseractivity.TakeScreenshotOutput
 	err := workflow.ExecuteActivity(ctx, "TakeScreenshot", browseractivity.TakeScreenshotInput{
 		WorkflowID: workflowID,

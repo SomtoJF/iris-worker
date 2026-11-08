@@ -10,8 +10,9 @@ func (a *Activity) DetectCaptcha(ctx context.Context, input DetectCaptchaInput) 
 		return DetectCaptchaOutput{}, err
 	}
 	return DetectCaptchaOutput{
-		Type: captcha.Type, SiteKey: captcha.SiteKey, PageURL: captcha.PageURL,
+		Type: captcha.Type, Status: captcha.Status, SiteKey: captcha.SiteKey, PageURL: captcha.PageURL,
 		Action: captcha.Action, Invisible: captcha.Invisible, Extra: captcha.Extra,
+		TaskID: captcha.TaskID, ChallengeID: captcha.ChallengeID, ErrorCode: captcha.ErrorCode, Timestamp: captcha.Timestamp,
 	}, nil
 }
 

@@ -27,6 +27,7 @@ type TemplateSet struct {
 
 type WorkflowTemplates struct {
 	Planner TemplateSet
+	Decider *template.Template
 }
 
 var Templates WorkflowTemplates
@@ -78,6 +79,7 @@ type PlannerRequest struct {
 	ScreenshotPath             string                                            `json:"screenshot_path"`
 	TaggedNodes                []browseractivity.SerializableTaggedNode          `json:"tagged_nodes"`
 	RequiredFields             []browseractivity.SerializableTaggedNode          `json:"required_fields"`
+	PendingSelectionIndex      *int                                              `json:"pending_selection_index,omitempty"`
 	TaggedFileInputElements    []browseractivity.SerializableTaggedFileInputNode `json:"tagged_file_input_elements"`
 	ToolCallHistory            []ToolCallResult                                  `json:"tool_call_history"`
 	UserProfileJSON            string                                            `json:"user_profile"`
@@ -319,6 +321,10 @@ func SetTemplates() {
 		panic(err)
 	}
 	Templates.Planner.User, err = helper.LoadTemplateWithFuncs("workflow/jobapplication/prompt/user.go.tmpl", funcMap)
+	if err != nil {
+		panic(err)
+	}
+	Templates.Decider, err = helper.LoadTemplateWithFuncs("workflow/jobapplication/prompt/decider/single_action.go.tmpl", funcMap)
 	if err != nil {
 		panic(err)
 	}

@@ -418,25 +418,32 @@ func executeJobApplication(
 
 // runAgentIteration: observe page, try the JEV flow (falls back to LLM flow), then plan and act.
 func runAgentIteration(s *agentLoopState, iteration int) error {
+	if err := waitForCaptchaReady(s.sessionCtx, s.workflowID); err != nil {
+		return newJobAppError(err, "Failed to wait for captcha", "We couldn't continue because a security check did not clear")
+	}
 	shot, err := captureSolvedScreenshot(s, iteration)
 	if err != nil {
 		return err
 	}
-
-	step, err := runJevFlow(s, iteration, shot)
-	if err != nil {
-		return err
-	}
-	if step == nil {
-		step = runLLMFlow(shot)
+	if err := waitForCaptchaReady(s.sessionCtx, s.workflowID); err != nil {
+		return newJobAppError(err, "Failed to wait for captcha", "We couldn't continue because a security check did not clear")
 	}
 
-	handled, err := submitIfReady(s, step.Screenshot)
+	handled, err := submitIfReady(s, shot)
 	if err != nil || handled {
 		return err
 	}
-
-	return planAndAct(s, step)
+	if handled, err := runJevAction(s, shot); err != nil || handled {
+		return err
+	}
+	step := runLLMFlow(shot)
+	if err := planAndAct(s, step); err != nil {
+		return err
+	}
+	if s.complete || s.paused {
+		return nil
+	}
+	return sleepAfterJevAction(s.sessionCtx)
 }
 
 func takeScreenshot(ctx workflow.Context, workflowID, fileName string) (browser.TakeScreenshotOutput, error) {
@@ -451,7 +458,13 @@ func takeScreenshot(ctx workflow.Context, workflowID, fileName string) (browser.
 // captureSolvedScreenshot screenshots the page after deterministically clearing any captcha,
 // so the planner never has to reason about captchas.
 func captureSolvedScreenshot(s *agentLoopState, iteration int) (browser.TakeScreenshotOutput, error) {
-	shot, err := takeScreenshot(s.screenCtx, s.workflowID, fmt.Sprintf("screenshot_%d.png", iteration))
+	// runAgentIteration performs the durable readiness gate. Keep this helper
+	// provider-specific so direct callers and legacy Rod behavior remain unchanged.
+	screenshotCtx := s.screenCtx
+	if screenshotCtx == nil {
+		screenshotCtx = s.sessionCtx
+	}
+	shot, err := takeScreenshot(screenshotCtx, s.workflowID, fmt.Sprintf("screenshot_%d.png", iteration))
 	if err != nil {
 		return shot, newJobAppError(err, "Failed to take screenshot", "We couldn't continue the application because we failed to capture the page state")
 	}

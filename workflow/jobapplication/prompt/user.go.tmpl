@@ -53,6 +53,7 @@ Apply to the job posting at: {{.JobPostingUrl}}
 </all_interactive_elements>
 
 <required_elements>
+{{if .PendingSelectionIndex}}A dropdown selection is pending for element index {{.PendingSelectionIndex}}. Click the matching visible option before taking any other action or submitting.{{end}}
 {{if .RequiredFields}}The following elements are required fields on the current page:
 {{range .RequiredFields}}
 <required_node>
