@@ -55,6 +55,10 @@ type SelectorBrowserClient interface {
 	ClickSubmitSelector(context.Context, types.ApplicationBrowserID, string) (types.SubmissionAttempt, error)
 }
 
+type SubmissionTelemetryObserver interface {
+	ObserveSubmissionTelemetry(context.Context, types.ApplicationBrowserID) (types.SubmissionAttempt, error)
+}
+
 func NewBrowserClient(clientType ClientType, cfg Config) (BrowserClient, error) {
 	switch clientType {
 	case ClientTypeRod:

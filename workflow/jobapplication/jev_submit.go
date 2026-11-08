@@ -164,6 +164,9 @@ func submitIfReady(s *agentLoopState, shot browser.TakeScreenshotOutput) (bool, 
 		s.complete = true
 		return true, nil
 	}
+	if status, _ := last.Result["status"].(string); status == "inconclusive" && last.Error == nil {
+		return true, nil
+	}
 
 	s.submitFailures++
 	if s.submitFailures >= maxSubmitFailures {

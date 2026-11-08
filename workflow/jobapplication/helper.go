@@ -374,7 +374,7 @@ func planNextAction(ctx workflow.Context, input PlannerRequest) (PlannerResponse
 	return plannerResponseFromToolCalls(llmResponse.ToolCalls)
 }
 
-func executeToolCall(ctx workflow.Context, workflowID string, userID uint, idJobApplication uint, toolCall ToolCall, taggedNodes []browseractivity.SerializableTaggedNode, fileInputNodes []browseractivity.SerializableTaggedFileInputNode, secureActionID string, secureActionCiphertext []byte) ToolCallResult {
+func executeToolCall(ctx workflow.Context, workflowID string, userID uint, idJobApplication uint, browserProvider string, toolCall ToolCall, taggedNodes []browseractivity.SerializableTaggedNode, fileInputNodes []browseractivity.SerializableTaggedFileInputNode, secureActionID string, secureActionCiphertext []byte) ToolCallResult {
 	toolItem, exists := toolItemMap[toolCall.Name]
 	if !exists {
 		return ToolCallResult{
@@ -388,6 +388,7 @@ func executeToolCall(ctx workflow.Context, workflowID string, userID uint, idJob
 	toolCall.Arguments["workflow_id"] = workflowID
 	toolCall.Arguments["user_id"] = userID
 	toolCall.Arguments["id_job_application"] = idJobApplication
+	toolCall.Arguments["browser_provider"] = browserProvider
 	attachMutationTargets(toolCall.Name, toolCall.Arguments, taggedNodes, fileInputNodes)
 	if toolCall.Name == "input_text" {
 		if result, handled := executeSecureTextTool(ctx, workflowID, toolCall, secureActionID, secureActionCiphertext); handled {

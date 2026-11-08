@@ -60,3 +60,15 @@ func (a *Activity) VerifySubmissionState(ctx context.Context, input VerifySubmis
 		SuccessText: state.SuccessText, ValidationErrors: state.ValidationErrors, PageText: state.PageText,
 	}, nil
 }
+
+func (a *Activity) ObserveSubmissionTelemetry(ctx context.Context, input ObserveSubmissionTelemetryInput) (ClickSubmitOutput, error) {
+	observer, ok := a.client.(browserclient.SubmissionTelemetryObserver)
+	if !ok {
+		return ClickSubmitOutput{NetworkEvidenceAvailable: false}, nil
+	}
+	attempt, err := observer.ObserveSubmissionTelemetry(ctx, applicationBrowserID(input.WorkflowID))
+	if err != nil {
+		return ClickSubmitOutput{}, err
+	}
+	return convertSubmissionAttempt(attempt), nil
+}

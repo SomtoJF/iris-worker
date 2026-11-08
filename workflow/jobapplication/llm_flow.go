@@ -90,6 +90,7 @@ func (s *agentLoopState) runToolCall(step *loopStep, toolCall ToolCall) error {
 		s.workflowID,
 		s.input.IdUser,
 		s.input.IdJobApplication,
+		s.browserProvider,
 		toolCall,
 		step.Screenshot.TaggedNodes,
 		step.Screenshot.TaggedFileInputNodes,

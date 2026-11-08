@@ -3,6 +3,9 @@ package submitapplication
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/SomtoJF/iris-worker/activity/browser"
@@ -17,6 +20,7 @@ type SubmitApplicationWorkflowInput struct {
 	Selector         string `json:"selector,omitempty"`
 	IdUser           uint   `json:"id_user"`
 	IdJobApplication *uint  `json:"id_job_application,omitempty"`
+	BrowserProvider  string `json:"browser_provider"`
 }
 
 type submitVerifyResponse struct {
@@ -32,6 +36,9 @@ func SubmitApplicationWorkflow(ctx workflow.Context, input SubmitApplicationWork
 		logger.Error("Failed to click submit", "error", err)
 		return nil, err
 	}
+	if input.BrowserProvider == "kernel" {
+		return verifyKernelSubmission(ctx, input, clickOut)
+	}
 
 	verifyOut, err := verifySubmissionState(ctx, input.WorkflowID, clickOut.BeforeURL)
 	if err != nil {
@@ -44,6 +51,101 @@ func SubmitApplicationWorkflow(ctx workflow.Context, input SubmitApplicationWork
 	}
 
 	return decideWithLLM(ctx, input, clickOut, verifyOut)
+}
+
+func verifyKernelSubmission(ctx workflow.Context, input SubmitApplicationWorkflowInput, clickOut browser.ClickSubmitOutput) (map[string]interface{}, error) {
+	if !clickOut.NetworkEvidenceAvailable {
+		return submissionInconclusive("Kernel telemetry unavailable"), nil
+	}
+	events := filterNetworkEvents(clickOut.NetworkEvents)
+	first, err := decideKernelSubmission(ctx, input, clickOut.BeforeURL, events)
+	if err != nil {
+		return nil, err
+	}
+	if submitted, _ := first["submitted"].(bool); submitted {
+		return first, nil
+	}
+
+	second, err := observeKernelTelemetry(ctx, input.WorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	if !second.NetworkEvidenceAvailable {
+		return submissionInconclusive("Kernel telemetry became unavailable during verification"), nil
+	}
+	events = append(events, filterNetworkEvents(second.NetworkEvents)...)
+	return decideKernelSubmission(ctx, input, clickOut.BeforeURL, events)
+}
+
+func observeKernelTelemetry(ctx workflow.Context, workflowID string) (browser.ClickSubmitOutput, error) {
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: 2 * time.Minute,
+		RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 1},
+	})
+	var output browser.ClickSubmitOutput
+	if err := workflow.ExecuteActivity(ctx, "ObserveSubmissionTelemetry", browser.ObserveSubmissionTelemetryInput{WorkflowID: workflowID}).Get(ctx, &output); err != nil {
+		return output, fmt.Errorf("observe Kernel submission telemetry: %w", err)
+	}
+	return output, nil
+}
+
+func decideKernelSubmission(ctx workflow.Context, input SubmitApplicationWorkflowInput, pageURL string, events []browser.NetworkEvent) (map[string]interface{}, error) {
+	ctx = withRetryableOptions(ctx)
+	request := types.JevRequest{
+		Model: "~perplexity/pplx-decider-latest",
+		State: map[string]interface{}{"application_page_url": pageURL, "network_events": events},
+		Questions: map[string]types.JevQuestion{"submitted": {
+			Type:         "noul",
+			Instructions: "Did the filtered network telemetry show that the job application was submitted successfully?",
+			Criteria:     map[string]string{"true": "A relevant application submission request succeeded.", "false": "No relevant successful submission is shown."},
+		}},
+		IdUser: input.IdUser, IdJobApplication: input.IdJobApplication,
+	}
+	var response types.JevResponse
+	if err := workflow.ExecuteActivity(ctx, "CallDecisions", request).Get(ctx, &response); err != nil {
+		return nil, fmt.Errorf("CallDecisions Kernel submission verification: %w", err)
+	}
+	answer, ok := response.Answers["submitted"]
+	if !ok || answer.Noul == nil || *answer.Noul < 0.80 {
+		return submissionInconclusive("Kernel submission verification inconclusive after two telemetry rounds"), nil
+	}
+	return submissionResult(true, "kernel_network_decision", fmt.Sprintf("Kernel telemetry verified submission (score %.2f)", *answer.Noul)), nil
+}
+
+func submissionInconclusive(message string) map[string]interface{} {
+	result := submissionResult(false, "inconclusive", message)
+	result["status"] = "inconclusive"
+	return result
+}
+
+func filterNetworkEvents(events []browser.NetworkEvent) []browser.NetworkEvent {
+	filtered := make([]browser.NetworkEvent, 0, len(events))
+	for _, event := range events {
+		if !irrelevantNetworkEvent(event) {
+			filtered = append(filtered, event)
+		}
+	}
+	return filtered
+}
+
+func irrelevantNetworkEvent(event browser.NetworkEvent) bool {
+	rawURL := strings.ToLower(event.URL)
+	parsed, _ := url.Parse(rawURL)
+	hostPath := parsed.Host + parsed.Path
+	if parsed.Scheme == "chrome-extension" || parsed.Scheme == "moz-extension" || strings.HasPrefix(rawURL, "extension://") {
+		return true
+	}
+	for _, marker := range []string{"capmonster", "recaptcha", "hcaptcha", "turnstile", "captcha", "kernel.internal", "kernel.com", "analytics", "telemetry", "google-analytics", "segment.io", "mixpanel", "amplitude", "hotjar", "sentry"} {
+		if strings.Contains(hostPath, marker) {
+			return true
+		}
+	}
+	resource := strings.ToLower(event.ResourceType)
+	if resource == "image" || resource == "stylesheet" || resource == "script" || resource == "font" || resource == "media" || resource == "manifest" || resource == "texttrack" {
+		return true
+	}
+	ext := filepath.Ext(parsed.Path)
+	return event.Kind == "request" && (ext == ".css" || ext == ".js" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".svg" || ext == ".woff" || ext == ".woff2")
 }
 
 // clickSubmit physically clicks the submit button, so it must never retry:

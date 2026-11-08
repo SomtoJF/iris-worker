@@ -175,6 +175,10 @@ type ClickSubmitOutput struct {
 	NetworkEvidenceAvailable bool              `json:"network_evidence_available"`
 }
 
+type ObserveSubmissionTelemetryInput struct {
+	WorkflowID string `json:"workflow_id"`
+}
+
 type VerifySubmissionStateInput struct {
 	WorkflowID string `json:"workflow_id"`
 	BeforeURL  string `json:"before_url"`

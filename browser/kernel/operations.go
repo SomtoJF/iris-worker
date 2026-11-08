@@ -377,6 +377,16 @@ func (c *KernelBrowserClient) ClickSubmitSelector(ctx context.Context, id types.
 	return c.clickSubmitWithSelector(ctx, id, selector)
 }
 
+func (c *KernelBrowserClient) ObserveSubmissionTelemetry(ctx context.Context, id types.ApplicationBrowserID) (types.SubmissionAttempt, error) {
+	c.armSubmissionCapture(id)
+	defer c.clearSubmissionCapture(id)
+	if err := waitForSubmissionCapture(ctx); err != nil {
+		return types.SubmissionAttempt{}, err
+	}
+	events, available := c.finishSubmissionCapture(id)
+	return types.SubmissionAttempt{NetworkEvents: events, NetworkEvidenceAvailable: available}, nil
+}
+
 func (c *KernelBrowserClient) VerifySubmission(ctx context.Context, id types.ApplicationBrowserID, beforeURL string) (types.SubmissionState, error) {
 	code := pagePrelude + `
 const text = await page.locator("body").innerText();
