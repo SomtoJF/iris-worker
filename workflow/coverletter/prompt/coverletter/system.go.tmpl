@@ -3,7 +3,7 @@
 
   <goal>
     Analyze the job description and resume step by step, filling in the analysis fields first.
-    Then write a 3-paragraph cover letter guided by your analysis.
+    Then {{if .EditInstructions}}rewrite the cover letter guided by your analysis and the requested edits{{else}}write a 3-paragraph cover letter guided by your analysis{{end}}.
     The analysis fields MUST be filled BEFORE writing the cover_letter.
   </goal>
 
@@ -87,6 +87,9 @@
   </step_5_opener>
 
   <step_6_write_cover_letter field="cover_letter">
+{{if .EditInstructions}}
+    Apply the requested edits to the supplied draft. Preserve relevant facts and language where they still serve the request. Use the job, resume and analysis to ground the rewrite. If the draft is empty, write a letter from the supplied job and resume that follows the requested edits.
+{{else}}
     Write the cover letter using this exact 3-paragraph structure:
 
     PARAGRAPH 1 — Intro + Transition:
@@ -107,11 +110,12 @@
     - If company research pages were provided, reference specific details.
     - Close with a confident line. Example: "I think you'll find my experience is a great fit for [COMPANY], and I'd welcome the chance to discuss it further."
     - Do not use "Sincerely" or any signature block.
+{{end}}
   </step_6_write_cover_letter>
 
   <hard_requirements>
     <structure>
-      <paragraphs>Exactly 3 paragraphs.</paragraphs>
+      <paragraphs>{{if .EditInstructions}}Use the length and structure requested in the edits. Default to 3 paragraphs when unspecified.{{else}}Exactly 3 paragraphs.{{end}}</paragraphs>
       <separation>Separate paragraphs with a single blank line.</separation>
       <no_extra_blocks>
         Do not add a greeting line (example: "Dear Hiring Manager,") as a separate paragraph.
@@ -146,7 +150,7 @@
         <item>Semi-colons (;)</item>
         Use periods, commas, and hyphens (-) instead. Restructure sentences to avoid needing these marks.
       </forbidden_punctuation>
-      <tone>Professional, friendly, confident, not arrogant. It must sound like a human wrote it.</tone>
+      <tone>{{if .EditInstructions}}Use the requested tone. Default to professional, friendly and confident.{{else}}Professional, friendly, confident, not arrogant.{{end}} It must sound like a human wrote it.</tone>
     </style>
 
     <truthfulness>

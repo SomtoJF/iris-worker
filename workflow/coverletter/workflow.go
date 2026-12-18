@@ -40,13 +40,15 @@ type EditInstructions struct {
 }
 
 type coverLetterPromptData struct {
-	IdJobApplication uint                     `json:"id_job_application"`
-	IdUser           uint                     `json:"id_user"`
-	CompanyName      string                   `json:"company_name"`
-	JobTitle         string                   `json:"job_title"`
-	JobDescription   string                   `json:"job_description"`
-	CandidateResume  string                   `json:"candidate_resume"`
-	CompanyPages     []sqldb.WebsiteCachePage `json:"company_pages"`
+	IdJobApplication   uint                     `json:"id_job_application"`
+	IdUser             uint                     `json:"id_user"`
+	CompanyName        string                   `json:"company_name"`
+	JobTitle           string                   `json:"job_title"`
+	JobDescription     string                   `json:"job_description"`
+	CandidateResume    string                   `json:"candidate_resume"`
+	CompanyPages       []sqldb.WebsiteCachePage `json:"company_pages"`
+	CurrentCoverLetter string                   `json:"current_cover_letter,omitempty"`
+	EditInstructions   string                   `json:"edit_instructions,omitempty"`
 }
 
 type editCoverLetterPromptData struct {
@@ -186,6 +188,12 @@ func generateCoverLetterFromData(ctx workflow.Context, input CoverLetterWorkflow
 		JobDescription:   strings.TrimSpace(data.JobDescription),
 		CandidateResume:  strings.TrimSpace(data.Resume.Content),
 		CompanyPages:     companyPages,
+	}
+	if input.EditInstructions != nil {
+		promptData.EditInstructions = strings.TrimSpace(input.EditInstructions.Instructions)
+		if data.CurrentCoverLetter != nil {
+			promptData.CurrentCoverLetter = strings.TrimSpace(*data.CurrentCoverLetter)
+		}
 	}
 
 	systemPrompt, err := executeTemplateToString(Templates.System, promptData)

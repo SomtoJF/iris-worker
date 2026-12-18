@@ -1,8 +1,17 @@
 <user>
   <request>
+{{if .EditInstructions}}
+    Analyze the job and resume, then rewrite the draft according to the requested edits.
+{{else}}
     Write a cover letter using the job information and the resume below.
+{{end}}
     Follow the system requirements exactly.
   </request>
+
+{{if .EditInstructions}}
+  <requested_edits>{{.EditInstructions}}</requested_edits>
+  <current_cover_letter>{{.CurrentCoverLetter}}</current_cover_letter>
+{{end}}
 
   <context_ids>
     <id_user>{{.IdUser}}</id_user>
