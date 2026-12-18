@@ -17,6 +17,7 @@ import (
 	"github.com/SomtoJF/iris-worker/initializers/env"
 	"github.com/SomtoJF/iris-worker/workflow/autofill"
 	"github.com/SomtoJF/iris-worker/workflow/browserpool"
+	"github.com/SomtoJF/iris-worker/workflow/companyresearch"
 	"github.com/SomtoJF/iris-worker/workflow/coverletter"
 	"github.com/SomtoJF/iris-worker/workflow/handleuseraction"
 	"github.com/SomtoJF/iris-worker/workflow/initiateapplication"
@@ -77,6 +78,7 @@ func registerJobApplicationWorkflows(w worker.Worker) {
 	w.RegisterWorkflow(browserpool.BrowserPoolWorkflow)
 	w.RegisterWorkflow(autofill.AutofillApplicationWorkflow)
 	w.RegisterWorkflow(initiateapplication.InitiateApplicationWorkflow)
+	w.RegisterWorkflow(companyresearch.CompanyResearchWorkflow)
 	w.RegisterWorkflow(processresume.ProcessResumeWorkflow)
 	w.RegisterWorkflow(coverletter.CoverLetterWorkflow)
 	w.RegisterWorkflow(submitapplication.SubmitApplicationWorkflow)

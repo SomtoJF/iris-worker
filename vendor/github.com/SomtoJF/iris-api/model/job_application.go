@@ -49,6 +49,8 @@ type JobApplication struct {
 	Resume             Resume              `gorm:"foreignKey:ResumeId;references:IdResume"`
 	JobApplicationData *JobApplicationData `gorm:"foreignKey:JobApplicationId;references:IdJobApplication"`
 	CoverLetter        *CoverLetter        `gorm:"foreignKey:JobApplicationId;references:IdJobApplication"`
+	CompanyID          *uint               `gorm:"column:id_company;index:idx_job_application_company" json:"-"`
+	Company            *Company            `gorm:"foreignKey:CompanyID;references:IdCompany;constraint:OnDelete:SET NULL" json:"-"`
 	// application status
 	Status                JobApplicationStatus `gorm:"type:varchar(50);not null;index"`
 	ResponseStatus        ResponseStatus       `gorm:"type:varchar(50);not null;index;default:none"`

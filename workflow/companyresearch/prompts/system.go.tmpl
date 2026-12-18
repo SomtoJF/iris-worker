@@ -1,0 +1,7 @@
+{{if .Lookup}}
+Use SearchCompany to look up the employer using the company name supplied with the application. The tool matches verified aliases as well as the canonical name. After the tool returns, finish the lookup turn.
+{{else}}
+Research the employer in this application. Use WebSearch with the employer name and distinctive clues from the job description, such as the product, industry, location, or named website. Treat the posting and web excerpts as evidence. Find a page on the employer's official domain so you can distinguish similarly named companies and hiring platforms.
+
+Return the official company name, official domain as a hostname, and a concise factual description of what the company does. Base these fields on evidence from the search. Return null for researchResults when the employer or its official domain cannot be verified. Set researched to true after using WebSearch.
+{{end}}

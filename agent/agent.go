@@ -18,8 +18,16 @@ type NewAgentInput struct {
 	MaxRounds        int
 	Tools            []ToolItem
 	ResponseSchema   map[string]any
+	OnToolResult     func(ToolResult)
 	IdUser           uint
 	IdJobApplication *uint
+}
+
+type ToolResult struct {
+	Name      string
+	Arguments string
+	Content   string
+	Err       error
 }
 
 type ToolItem struct {
@@ -117,6 +125,7 @@ func (a *Agent) Run() (types.AIPIResponse, error) {
 func (a *Agent) runTools(calls []types.ToolCall) []types.ConversationMessage {
 	ctx := a.input.Context
 	results := make([]types.ConversationMessage, len(calls))
+	outcomes := make([]ToolResult, len(calls))
 	pending := workflow.NewWaitGroup(ctx)
 	for i, call := range calls {
 		configured := a.tools[call.Name]
@@ -129,6 +138,7 @@ func (a *Agent) runTools(calls []types.ToolCall) []types.ConversationMessage {
 		workflow.Go(toolCtx, func(coroutineCtx workflow.Context) {
 			defer pending.Done()
 			content, err := a.callTool(coroutineCtx, configured.tool, call)
+			outcomes[i] = ToolResult{Name: call.Name, Arguments: call.Arguments, Content: content, Err: err}
 			if err != nil {
 				encoded, _ := json.Marshal(map[string]string{"error": err.Error()})
 				content = string(encoded)
@@ -137,6 +147,11 @@ func (a *Agent) runTools(calls []types.ToolCall) []types.ConversationMessage {
 		})
 	}
 	pending.Wait(ctx)
+	if a.input.OnToolResult != nil {
+		for _, outcome := range outcomes {
+			a.input.OnToolResult(outcome)
+		}
+	}
 	return results
 }
 

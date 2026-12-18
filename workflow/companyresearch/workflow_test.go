@@ -1,0 +1,145 @@
+package companyresearch
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/SomtoJF/iris-worker/activity/realtimeevent"
+	"github.com/SomtoJF/iris-worker/activity/sqldb"
+	"github.com/SomtoJF/iris-worker/activity/web"
+	"github.com/SomtoJF/iris-worker/agent/tools"
+	"github.com/SomtoJF/iris-worker/aipi/types"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
+)
+
+func TestCompanyResearchWorkflow(t *testing.T) {
+	company := sqldb.CompanyDetails{CompanyName: "Acme", Domain: "acme.com", Description: "Makes widgets."}
+	cached := sqldb.CompanyMatch{ID: 42, CompanyDetails: company}
+	now := time.Date(2026, 10, 10, 10, 0, 0, 0, time.UTC)
+	applicationID := uuid.MustParse("d1f2febc-f34a-4e28-949a-cb8091ab86dc")
+	lookupFailure := temporal.NewNonRetryableApplicationError("database unavailable", "TestDatabaseError", nil)
+	webFailure := temporal.NewNonRetryableApplicationError("search unavailable", "TestSearchError", nil)
+
+	tests := []struct {
+		name      string
+		posting   string
+		matches   []sqldb.CompanyMatch
+		lookupErr error
+		webErr    error
+		webSource string
+		wantWeb   bool
+		wantSave  bool
+	}{
+		{name: "fresh canonical match", matches: []sqldb.CompanyMatch{cached}, wantSave: true},
+		{name: "fresh alias match", posting: "Acme Widgets", matches: []sqldb.CompanyMatch{cached}, wantSave: true},
+		{name: "no fresh match", webSource: "https://acme.com/about", wantWeb: true, wantSave: true},
+		{name: "ambiguous matches", matches: []sqldb.CompanyMatch{cached, {ID: 43}}, webSource: "https://acme.com/about", wantWeb: true, wantSave: true},
+		{name: "unverified domain", webSource: "https://directory.example.org/acme", wantWeb: true},
+		{name: "database failure", lookupErr: lookupFailure},
+		{name: "web failure", webErr: webFailure, wantWeb: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var suite testsuite.WorkflowTestSuite
+			env := suite.NewTestWorkflowEnvironment()
+			env.SetStartTime(now)
+			var searchCount, saveCount, eventCount int
+			posting := tc.posting
+			if posting == "" {
+				posting = company.CompanyName
+			}
+			searchArgs, err := json.Marshal(tools.SearchCompanyArguments{CompanyName: posting})
+			require.NoError(t, err)
+
+			env.RegisterActivityWithOptions(func(context.Context, sqldb.GetJobApplicationInput) (sqldb.JobApplication, error) {
+				return sqldb.JobApplication{IdJobApplication: 14, IdExternal: applicationID, UserId: 7, CompanyName: posting, Url: "https://jobs.example.org/acme"}, nil
+			}, activity.RegisterOptions{Name: "GetJobApplication"})
+			env.RegisterActivityWithOptions(func(_ context.Context, req types.AIPIRequest) (types.AIPIResponse, error) {
+				switch req.Tools[0].Name {
+				case string(tools.SearchCompany):
+					if len(req.History) == 0 {
+						return toolResponse(req.Tools[0].Name, string(searchArgs)), nil
+					}
+					return types.AIPIResponse{Content: "Done"}, nil
+				default:
+					if len(req.History) == 0 {
+						if !strings.Contains(req.UserMessage, "Acme makes widgets") {
+							t.Error("web prompt missing job description")
+						}
+						return toolResponse(req.Tools[0].Name, `{"searchTerm":"Acme widget company","query":"official company website"}`), nil
+					}
+					return types.AIPIResponse{Content: `{"researched":false,"researchResults":{"companyName":"Acme","domain":"acme.com","description":"Makes widgets."}}`}, nil
+				}
+			}, activity.RegisterOptions{Name: "CallLLM"})
+			env.RegisterActivityWithOptions(func(_ context.Context, input sqldb.SearchCompanyInput) ([]sqldb.CompanyMatch, error) {
+				if input.CompanyName != posting || !input.ExpiresAfter.Equal(now) {
+					t.Errorf("unexpected search input: %+v", input)
+				}
+				return tc.matches, tc.lookupErr
+			}, activity.RegisterOptions{Name: "SearchCompany"})
+			env.RegisterActivityWithOptions(func(context.Context, web.WebSearchInput) (web.WebSearchOutput, error) {
+				searchCount++
+				return web.WebSearchOutput{Organic: []web.SerperOrganicResult{{Title: "About Acme", Link: tc.webSource}}}, tc.webErr
+			}, activity.RegisterOptions{Name: "WebSearch"})
+			env.RegisterActivityWithOptions(func(context.Context, types.JevRequest) (types.JevResponse, error) {
+				return types.JevResponse{}, temporal.NewNonRetryableApplicationError("use search ordering", "TestRanking", nil)
+			}, activity.RegisterOptions{Name: "CallDecisions"})
+			env.RegisterActivityWithOptions(func(context.Context, web.ScrapeWebPageInput) (web.ScrapeWebPageOutput, error) {
+				return web.ScrapeWebPageOutput{Data: "Acme makes widgets."}, nil
+			}, activity.RegisterOptions{Name: "ScrapeWebPage"})
+			env.RegisterActivityWithOptions(func(_ context.Context, input sqldb.SaveApplicationCompanyInput) (sqldb.CompanyDetails, error) {
+				saveCount++
+				if input.IdJobApplication != 14 || input.IdUser != 7 {
+					t.Errorf("unexpected application scope: %+v", input)
+				}
+				if tc.wantWeb {
+					if input.Researched == nil || !input.ResearchExpiry.Equal(now.AddDate(0, 6, 0)) {
+						t.Errorf("unexpected researched write: %+v", input)
+					}
+				} else if input.CachedCompanyID != 42 || input.Researched != nil || !input.ResearchExpiry.IsZero() {
+					t.Errorf("unexpected cached write: %+v", input)
+				}
+				return company, nil
+			}, activity.RegisterOptions{Name: "SaveApplicationCompany"})
+			env.RegisterActivityWithOptions(func(_ context.Context, userID uint, event string, data map[string]string) error {
+				eventCount++
+				if userID != 7 || event != string(realtimeevent.EventApplicationCompanyUpdated) || data["id"] != applicationID.String() ||
+					(tc.wantSave && saveCount == 0) {
+					t.Errorf("unexpected event: %d %s %v", userID, event, data)
+				}
+				return nil
+			}, activity.RegisterOptions{Name: "PublishRedisEvent"})
+
+			env.ExecuteWorkflow(CompanyResearchWorkflow, Input{IdJobApplication: 14, JobDescription: "Acme makes widgets"})
+			require.Equal(t, tc.wantWeb, searchCount == 1)
+			require.Equal(t, tc.wantSave, saveCount == 1)
+			if tc.lookupErr != nil || tc.webErr != nil {
+				require.Error(t, env.GetWorkflowError())
+				require.Zero(t, eventCount)
+				return
+			}
+			require.NoError(t, env.GetWorkflowError())
+			require.Equal(t, 1, eventCount)
+			var result Result
+			require.NoError(t, env.GetWorkflowResult(&result))
+			require.Equal(t, tc.wantWeb, result.Researched)
+			if tc.wantSave {
+				require.Equal(t, &company, result.ResearchResults)
+			} else {
+				require.Nil(t, result.ResearchResults)
+			}
+		})
+	}
+}
+
+func toolResponse(name, arguments string) types.AIPIResponse {
+	return types.AIPIResponse{ToolCalls: []types.ToolCall{{ID: "test-tool-call", Name: name, Arguments: arguments}}}
+}

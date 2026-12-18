@@ -7,7 +7,10 @@ import (
 
 type ID string
 
-const WebSearch ID = "WebSearch"
+const (
+	WebSearch     ID = "WebSearch"
+	SearchCompany ID = "SearchCompany"
+)
 
 type Input struct {
 	Arguments        string
@@ -24,6 +27,8 @@ func Lookup(id ID) (Tool, bool) {
 	switch id {
 	case WebSearch:
 		return Tool{Definition: webSearchDefinition(), Run: runWebSearch}, true
+	case SearchCompany:
+		return Tool{Definition: searchCompanyDefinition(), Run: runSearchCompany}, true
 	default:
 		return Tool{}, false
 	}

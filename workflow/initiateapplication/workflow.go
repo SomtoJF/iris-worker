@@ -9,6 +9,8 @@ import (
 	"github.com/SomtoJF/iris-worker/activity/realtimeevent"
 	"github.com/SomtoJF/iris-worker/activity/sqldb"
 	browserpooltypes "github.com/SomtoJF/iris-worker/workflow/browserpool/types"
+	"github.com/SomtoJF/iris-worker/workflow/companyresearch"
+	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 )
@@ -98,6 +100,12 @@ func InitiateApplicationWorkflow(ctx workflow.Context, input InitiateApplication
 		return InitiateApplicationWorkflowResponse{}, fmt.Errorf("update job application: %w", err)
 	}
 
+	if workflow.GetVersion(ctx, "company-research", workflow.DefaultVersion, 1) == 1 && strings.TrimSpace(details.CompanyName) != "" {
+		if err := startCompanyResearch(ctx, application.IdJobApplication, details.JobDescription); err != nil {
+			logger.Error("Failed to start company research", "id_job_application", application.IdJobApplication, "error", err)
+		}
+	}
+
 	externalID := application.IdExternal.String()
 	if err := publishApplicationDetailsUpdated(ctx, application.UserId, externalID, details.JobTitle, details.CompanyName); err != nil {
 		logger.Error("Failed to publish application details update", "error", err)
@@ -120,6 +128,18 @@ func InitiateApplicationWorkflow(ctx workflow.Context, input InitiateApplication
 		CompanyName:    details.CompanyName,
 		JobDescription: details.JobDescription,
 	}, nil
+}
+
+func startCompanyResearch(ctx workflow.Context, applicationID uint, jobDescription string) error {
+	childCtx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
+		WorkflowID:               fmt.Sprintf("company-research-%d", applicationID),
+		WorkflowIDReusePolicy:    enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY,
+		ParentClosePolicy:        enumspb.PARENT_CLOSE_POLICY_ABANDON,
+		WorkflowExecutionTimeout: 15 * time.Minute,
+	})
+	return workflow.ExecuteChildWorkflow(childCtx, companyresearch.CompanyResearchWorkflow, companyresearch.Input{
+		IdJobApplication: applicationID, JobDescription: jobDescription,
+	}).GetChildWorkflowExecution().Get(ctx, nil)
 }
 
 func queueAutonomousApplication(ctx workflow.Context, input InitiateApplicationWorkflowInput, application sqldb.JobApplication) error {
