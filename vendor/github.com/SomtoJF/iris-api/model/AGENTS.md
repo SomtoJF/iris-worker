@@ -17,9 +17,8 @@ services. Keep each GORM model in its own file.
 - Use an auto-incrementing `uint` primary key named `Id{Model}`.
 - Set both GORM tags explicitly: `primaryKey;autoIncrement;column:id_{model}`.
   For example, `IdBrowserProfile` maps to `id_browser_profile`.
-- Models exposed across service/API boundaries should also have an `IdExternal`
-  UUID with `gorm:"unique;type:uuid;default:gen_random_uuid()"`. Omit it only
-  when the model is strictly internal and has no external identity requirement.
+- Every new persisted model, including internal tables, must have an
+  `IdExternal` UUID with `gorm:"unique;type:uuid;default:gen_random_uuid()"`.
 - Foreign-key fields should be explicit ID fields with a
   `column:id_{related_model}` tag; define GORM associations separately. If the
   FK field name would be identical to the referenced model's primary-key field,
@@ -38,8 +37,9 @@ services. Keep each GORM model in its own file.
   `json.RawMessage` for fields whose shape is part of the model contract.
 - Keep database column names, types, nullability, defaults, indexes, and
   constraints explicit in GORM tags when they are part of the schema.
-- Use `CreatedAt` and `UpdatedAt` timestamps where applicable. Add `DeletedAt`
-  with an index for models that support soft deletion.
+- Every new persisted model must have `CreatedAt` and `UpdatedAt` timestamps
+  with `default:CURRENT_TIMESTAMP`. Use `autoUpdateTime` for `UpdatedAt`.
+  Add an indexed `DeletedAt` for models that support soft deletion.
 
 ## Cross-service changes
 
