@@ -14,6 +14,7 @@ type User struct {
 	LastName              string                `gorm:"not null"`
 	Email                 string                `gorm:"uniqueIndex;not null"`
 	PasswordHash          string                `gorm:"not null"`
+	ResumeAutoSelect      bool                  `gorm:"column:resume_auto_select;not null;default:false" json:"resumeAutoSelect"`
 	IsAdmin               bool                  `gorm:"default:false"`
 	CreatedAt             time.Time             `gorm:"default:CURRENT_TIMESTAMP"`
 	UpdatedAt             time.Time             `gorm:"default:CURRENT_TIMESTAMP;autoUpdateTime"`

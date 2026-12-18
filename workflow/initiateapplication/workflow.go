@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SomtoJF/iris-worker/activity/llm"
 	"github.com/SomtoJF/iris-worker/activity/realtimeevent"
 	"github.com/SomtoJF/iris-worker/activity/sqldb"
 	browserpooltypes "github.com/SomtoJF/iris-worker/workflow/browserpool/types"
@@ -18,6 +19,7 @@ import (
 type InitiateApplicationWorkflowInput struct {
 	IdJobApplication      uint    `json:"id_job_application"`
 	ApplyAutonomously     bool    `json:"apply_autonomously"`
+	ResumeAutoSelect      bool    `json:"resume_auto_select,omitempty"`
 	BrowserPoolWorkflowID *string `json:"browser_pool_workflow_id"`
 }
 
@@ -100,6 +102,14 @@ func InitiateApplicationWorkflow(ctx workflow.Context, input InitiateApplication
 		return InitiateApplicationWorkflowResponse{}, fmt.Errorf("update job application: %w", err)
 	}
 
+	if input.ResumeAutoSelect && workflow.GetVersion(ctx, "resume-auto-select", workflow.DefaultVersion, 1) == 1 {
+		resumeID, err := selectApplicationResume(ctx, application, details.JobDescription)
+		if err != nil {
+			return InitiateApplicationWorkflowResponse{}, fmt.Errorf("select application resume: %w", err)
+		}
+		application.ResumeId = resumeID
+	}
+
 	if workflow.GetVersion(ctx, "company-research", workflow.DefaultVersion, 1) == 1 && strings.TrimSpace(details.CompanyName) != "" {
 		if err := startCompanyResearch(ctx, application.IdJobApplication, details.JobDescription); err != nil {
 			logger.Error("Failed to start company research", "id_job_application", application.IdJobApplication, "error", err)
@@ -128,6 +138,24 @@ func InitiateApplicationWorkflow(ctx workflow.Context, input InitiateApplication
 		CompanyName:    details.CompanyName,
 		JobDescription: details.JobDescription,
 	}, nil
+}
+
+func selectApplicationResume(ctx workflow.Context, application sqldb.JobApplication, description string) (uint, error) {
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: 35 * time.Second,
+		RetryPolicy: &temporal.RetryPolicy{
+			InitialInterval: time.Second,
+			MaximumAttempts: 2,
+		},
+	})
+	var resumeID uint
+	err := workflow.ExecuteActivity(ctx, "SelectApplicationResume", llm.ResumeSelectionInput{
+		ApplicationID:  application.IdJobApplication,
+		UserID:         application.UserId,
+		FallbackID:     application.ResumeId,
+		JobDescription: description,
+	}).Get(ctx, &resumeID)
+	return resumeID, err
 }
 
 func startCompanyResearch(ctx workflow.Context, applicationID uint, jobDescription string) error {

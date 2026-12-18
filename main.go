@@ -101,6 +101,7 @@ func registerJobApplicationActivities(w worker.Worker, dependencies common.Depen
 
 	llmActivities := llm.NewActivity(aipiClient)
 	w.RegisterActivity(llmActivities)
+	w.RegisterActivity(llm.NewResumeSelector(llmActivities, sqldbActivity.NewResumeSelectionStore(db)))
 
 	browserActivities := browser.NewActivities(browserClient, sqldbActivity.NewBrowserStore(db))
 	w.RegisterActivity(browserActivities)
