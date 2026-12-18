@@ -10,13 +10,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"strings"
-	"time"
 
-	md "github.com/JohannesKaufmann/html-to-markdown"
 	"github.com/SomtoJF/iris-worker/activity/sqldb"
-	"github.com/gocolly/colly/v2"
 	"gorm.io/gorm"
 )
 
@@ -40,50 +36,22 @@ type ScrapeWebPageOutput struct {
 }
 
 func (a *Activity) ScrapeWebPage(ctx context.Context, input ScrapeWebPageInput) (ScrapeWebPageOutput, error) {
-	// Validate input
-	if input.Url == "" {
-		return ScrapeWebPageOutput{}, fmt.Errorf("url cannot be empty")
+	if !input.Advanced {
+		return scrapeWithColly(ctx, input.Url)
 	}
-
-	parsedURL, err := url.Parse(input.Url)
-	if err != nil || parsedURL.Scheme == "" || parsedURL.Host == "" {
+	target, err := url.Parse(input.Url)
+	if err != nil || target.Scheme == "" || target.Host == "" {
 		return ScrapeWebPageOutput{}, fmt.Errorf("invalid url format: %s", input.Url)
 	}
-
-	// Scrape with timeout
-	resultChan := make(chan ScrapeWebPageOutput, 1)
-	errChan := make(chan error, 1)
-
-	go func() {
-		var result ScrapeWebPageOutput
-		var err error
-		if input.Advanced {
-			result, err = scrapeWithSerper(input.Url)
-			if err != nil {
-				log.Printf("serper scrape failed, falling back to colly: %v", err)
-				result, err = scrapeWithColly(input.Url, parsedURL.Host)
-			}
-		} else {
-			result, err = scrapeWithColly(input.Url, parsedURL.Host)
-		}
-		if err != nil {
-			errChan <- err
-			return
-		}
-		resultChan <- result
-	}()
-
-	select {
-	case result := <-resultChan:
-		if input.Advanced {
-			a.saveScrapesCostTracking(input)
-		}
-		return result, nil
-	case err := <-errChan:
-		return ScrapeWebPageOutput{}, err
-	case <-ctx.Done():
-		return ScrapeWebPageOutput{}, fmt.Errorf("scraping cancelled: %w", ctx.Err())
+	result, err := scrapeWithSerper(ctx, input.Url)
+	if err != nil {
+		log.Printf("serper scrape failed, falling back to colly: %v", err)
+		result, err = scrapeWithColly(ctx, input.Url)
 	}
+	if err == nil {
+		a.saveScrapesCostTracking(input)
+	}
+	return result, err
 }
 
 func (a *Activity) saveScrapesCostTracking(input ScrapeWebPageInput) {
@@ -99,7 +67,7 @@ func (a *Activity) saveScrapesCostTracking(input ScrapeWebPageInput) {
 	}
 }
 
-func scrapeWithSerper(targetURL string) (ScrapeWebPageOutput, error) {
+func scrapeWithSerper(ctx context.Context, targetURL string) (ScrapeWebPageOutput, error) {
 	apiKey := os.Getenv("SERPER_API_KEY")
 	if apiKey == "" {
 		return ScrapeWebPageOutput{}, fmt.Errorf("SERPER_API_KEY env var not set")
@@ -110,7 +78,7 @@ func scrapeWithSerper(targetURL string) (ScrapeWebPageOutput, error) {
 		return ScrapeWebPageOutput{}, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	req, err := http.NewRequest(http.MethodPost, "https://scrape.serper.dev", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://scrape.serper.dev", bytes.NewReader(body))
 	if err != nil {
 		return ScrapeWebPageOutput{}, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -133,94 +101,6 @@ func scrapeWithSerper(targetURL string) (ScrapeWebPageOutput, error) {
 	}
 
 	return ScrapeWebPageOutput{Data: string(respBody)}, nil
-}
-
-func scrapeWithColly(targetURL, domain string) (ScrapeWebPageOutput, error) {
-	var htmlContent string
-	var scrapeErr error
-	linksSet := map[string]struct{}{}
-	var links []string
-
-	baseURL, err := url.Parse(targetURL)
-	if err != nil {
-		return ScrapeWebPageOutput{}, fmt.Errorf("invalid url format: %s", targetURL)
-	}
-
-	// Create collector
-	c := colly.NewCollector(
-		colly.AllowedDomains(domain),
-		colly.UserAgent("Mozilla/5.0 (compatible; IrisBot/1.0)"),
-	)
-
-	c.SetRequestTimeout(30 * time.Second)
-
-	// Handle errors
-	c.OnError(func(_ *colly.Response, err error) {
-		scrapeErr = fmt.Errorf("failed to scrape page: %w", err)
-	})
-
-	// Extract main content
-	c.OnHTML("body", func(e *colly.HTMLElement) {
-		htmlContent = tryExtractMainContent(e)
-	})
-
-	// Extract links (before converting to markdown)
-	c.OnHTML("a[href]", func(e *colly.HTMLElement) {
-		href := strings.TrimSpace(e.Attr("href"))
-		if href == "" || strings.HasPrefix(href, "#") {
-			return
-		}
-
-		u, err := url.Parse(href)
-		if err != nil {
-			return
-		}
-
-		resolved := baseURL.ResolveReference(u)
-		resolved.Fragment = ""
-
-		if resolved.Scheme != "http" && resolved.Scheme != "https" {
-			return
-		}
-		if resolved.Host != baseURL.Host {
-			return
-		}
-
-		normalized := resolved.String()
-		if _, ok := linksSet[normalized]; ok {
-			return
-		}
-		linksSet[normalized] = struct{}{}
-		links = append(links, normalized)
-	})
-
-	// Visit URL
-	if err := c.Visit(targetURL); err != nil {
-		return ScrapeWebPageOutput{}, fmt.Errorf("failed to visit %s: %w", targetURL, err)
-	}
-
-	if scrapeErr != nil {
-		return ScrapeWebPageOutput{}, scrapeErr
-	}
-
-	if htmlContent == "" {
-		return ScrapeWebPageOutput{}, fmt.Errorf("no content found at %s", targetURL)
-	}
-
-	// Convert to markdown
-	converter := md.NewConverter("", true, nil)
-	markdown, err := converter.ConvertString(htmlContent)
-	if err != nil {
-		return ScrapeWebPageOutput{}, fmt.Errorf("failed to convert html to markdown: %w", err)
-	}
-
-	// Clean up markdown
-	markdown = strings.TrimSpace(markdown)
-	markdown = sanitizeMarkdown(markdown)
-
-	return ScrapeWebPageOutput{
-		Data: markdown,
-	}, nil
 }
 
 // WebSearchInput is sent to Serper's Google Search API. Query must be the Google q string
@@ -427,70 +307,4 @@ func dateCutoffToSerperTbs(s string) string {
 	default:
 		return ""
 	}
-}
-
-func tryExtractMainContent(e *colly.HTMLElement) string {
-	// Try common content selectors in priority order
-	selectors := []string{
-		"article",
-		"[role='main']",
-		"main",
-		".content",
-		"#content",
-		".post-content",
-		".entry-content",
-		".article-content",
-	}
-
-	for _, selector := range selectors {
-		if html, err := e.DOM.Find(selector).First().Html(); err == nil && html != "" {
-			return html
-		}
-	}
-
-	// Fallback to body
-	html, _ := e.DOM.Html()
-	return html
-}
-
-var (
-	reMarkdownImage = regexp.MustCompile(`!\[[^\]]*]\([^)]+\)`)
-	reMarkdownLink  = regexp.MustCompile(`\[(?P<text>[^\]]*)]\([^)]+\)`)
-)
-
-// sanitizeMarkdown aggressively strips link + image markdown to keep scraped text compact.
-func sanitizeMarkdown(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return s
-	}
-
-	// Drop images entirely.
-	s = reMarkdownImage.ReplaceAllString(s, "")
-
-	// Convert links to visible text only.
-	// Example: [Log in](https://...) => Log in
-	s = reMarkdownLink.ReplaceAllString(s, "${text}")
-
-	// Remove any leftover empty links from nested patterns like [![](...)](/)
-	s = strings.ReplaceAll(s, "[]", "")
-
-	// Collapse excessive blank lines introduced by removals.
-	lines := strings.Split(s, "\n")
-	out := make([]string, 0, len(lines))
-	blankRun := 0
-	for _, line := range lines {
-		if strings.TrimSpace(line) == "" {
-			blankRun++
-			if blankRun > 2 {
-				continue
-			}
-			out = append(out, "")
-			continue
-		}
-		blankRun = 0
-		out = append(out, line)
-	}
-
-	return strings.TrimSpace(strings.Join(out, "\n"))
 }

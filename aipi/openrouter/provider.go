@@ -45,11 +45,15 @@ func NewOpenRouterProvider(apiKey string) *OpenRouterProvider {
 }
 
 func (p *OpenRouterProvider) GetCompletion(ctx context.Context, req types.AIPIRequest) (types.AIPIResponse, error) {
-	messages := buildMessages(req)
+	messages, err := buildMessages(req)
+	if err != nil {
+		return types.AIPIResponse{}, err
+	}
 
 	chatReq := openrouter.ChatCompletionRequest{
-		Model:    req.Model,
-		Messages: messages,
+		Model:      req.Model,
+		Messages:   messages,
+		ToolChoice: toolChoice(req.ToolChoice),
 	}
 
 	if req.MaxTokens != nil {
@@ -72,7 +76,6 @@ func (p *OpenRouterProvider) GetCompletion(ctx context.Context, req types.AIPIRe
 				},
 			})
 		}
-		chatReq.ToolChoice = toolChoice(req.ToolChoice)
 		if req.ParallelToolCalls != nil {
 			chatReq.ParallelToolCalls = *req.ParallelToolCalls
 		}
@@ -193,7 +196,7 @@ func toolChoice(choice string) any {
 	}
 }
 
-func buildMessages(req types.AIPIRequest) []openrouter.ChatCompletionMessage {
+func buildMessages(req types.AIPIRequest) ([]openrouter.ChatCompletionMessage, error) {
 	messages := []openrouter.ChatCompletionMessage{}
 
 	if req.SystemMessage != "" {
@@ -206,15 +209,33 @@ func buildMessages(req types.AIPIRequest) []openrouter.ChatCompletionMessage {
 		messages = append(messages, openrouter.UserMessage(req.UserMessage))
 	}
 
-	return messages
+	for _, entry := range req.History {
+		message := openrouter.ChatCompletionMessage{
+			Role: entry.Role, Content: openrouter.Content{Text: entry.Content}, ToolCallID: entry.ToolCallID,
+			Reasoning: entry.Reasoning, ReasoningContent: entry.ReasoningContent,
+		}
+		if len(entry.ReasoningDetails) > 0 {
+			if err := json.Unmarshal(entry.ReasoningDetails, &message.ReasoningDetails); err != nil {
+				return nil, fmt.Errorf("decode assistant reasoning details: %w", err)
+			}
+		}
+		for _, call := range entry.ToolCalls {
+			message.ToolCalls = append(message.ToolCalls, openrouter.ToolCall{
+				ID: call.ID, Type: openrouter.ToolTypeFunction,
+				Function: openrouter.FunctionCall{Name: call.Name, Arguments: call.Arguments},
+			})
+		}
+		messages = append(messages, message)
+	}
+	return messages, nil
 }
 
 func mapResponse(resp openrouter.ChatCompletionResponse) types.AIPIResponse {
-	content := ""
+	var message openrouter.ChatCompletionMessage
 	var toolCalls []types.ToolCall
 	if len(resp.Choices) > 0 {
-		content = resp.Choices[0].Message.Content.Text
-		for _, call := range resp.Choices[0].Message.ToolCalls {
+		message = resp.Choices[0].Message
+		for _, call := range message.ToolCalls {
 			toolCalls = append(toolCalls, types.ToolCall{ID: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments})
 		}
 	}
@@ -232,8 +253,8 @@ func mapResponse(resp openrouter.ChatCompletionResponse) types.AIPIResponse {
 		inputCost, outputCost = calculateCosts(resp.Model, inputTokens, outputTokens, totalCost)
 	}
 
-	return types.AIPIResponse{
-		Content:      content,
+	response := types.AIPIResponse{
+		Content:      message.Content.Text,
 		ToolCalls:    toolCalls,
 		InputTokens:  inputTokens,
 		OutputTokens: outputTokens,
@@ -242,6 +263,14 @@ func mapResponse(resp openrouter.ChatCompletionResponse) types.AIPIResponse {
 		TotalCost:    totalCost,
 		Model:        resp.Model,
 	}
+	if len(toolCalls) > 0 {
+		response.Reasoning = message.Reasoning
+		response.ReasoningContent = message.ReasoningContent
+		if len(message.ReasoningDetails) > 0 {
+			response.ReasoningDetails, _ = json.Marshal(message.ReasoningDetails)
+		}
+	}
+	return response
 }
 
 func calculateCosts(model string, inputTokens, outputTokens int, totalCost float64) (float64, float64) {

@@ -46,6 +46,9 @@ func (a *Activity) CallLLM(ctx context.Context, req types.AIPIRequest) (types.AI
 		return types.AIPIResponse{}, err
 	}
 	if len(userActionValues) > 0 {
+		response.Reasoning = nil
+		response.ReasoningContent = nil
+		response.ReasoningDetails = nil
 		response.Content = redactUserActionValues(response.Content, userActionValues)
 		for i := range response.ToolCalls {
 			response.ToolCalls[i].Arguments = redactUserActionValues(response.ToolCalls[i].Arguments, userActionValues)
