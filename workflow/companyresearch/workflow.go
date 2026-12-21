@@ -19,15 +19,21 @@ type Input struct {
 type Result struct {
 	Researched      bool                  `json:"researched"`
 	ResearchResults *sqldb.CompanyDetails `json:"researchResults"`
+	CompanyID       uint                  `json:"companyId,omitempty"`
 }
 
+type ResolveInput struct {
+	IdUser           uint   `json:"id_user"`
+	IdJobApplication *uint  `json:"id_job_application,omitempty"`
+	CompanyName      string `json:"company_name"`
+	URL              string `json:"url"`
+	JobDescription   string `json:"job_description"`
+}
+
+const separateCompanyLinkVersion = "separate-company-link"
+
 func CompanyResearchWorkflow(ctx workflow.Context, input Input) (Result, error) {
-	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		StartToCloseTimeout: 2 * time.Minute,
-		RetryPolicy: &temporal.RetryPolicy{
-			InitialInterval: time.Second, MaximumInterval: 15 * time.Second, MaximumAttempts: 3,
-		},
-	})
+	ctx = withResearchActivityOptions(ctx)
 
 	var application sqldb.JobApplication
 	if err := workflow.ExecuteActivity(ctx, "GetJobApplication", sqldb.GetJobApplicationInput{
@@ -40,37 +46,89 @@ func CompanyResearchWorkflow(ctx workflow.Context, input Input) (Result, error) 
 		return Result{}, nil
 	}
 
-	result, err := researchCompany(ctx, application, input.JobDescription)
-	if err != nil {
-		return Result{}, err
+	resolveInput := ResolveInput{
+		IdUser: application.UserId, IdJobApplication: &application.IdJobApplication,
+		CompanyName: name, URL: application.Url, JobDescription: input.JobDescription,
 	}
-	if err := workflow.ExecuteActivity(ctx, "PublishRedisEvent", application.UserId,
-		string(realtimeevent.EventApplicationCompanyUpdated), map[string]string{"id": application.IdExternal.String()},
-	).Get(ctx, nil); err != nil {
-		workflow.GetLogger(ctx).Error("Failed to publish company update", "id_job_application", application.IdJobApplication, "error", err)
+	if workflow.GetVersion(ctx, separateCompanyLinkVersion, workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+		return researchAndLinkLegacy(ctx, application, resolveInput)
 	}
+
+	result, err := resolveCompany(ctx, resolveInput)
+	if err != nil || result.CompanyID == 0 {
+		return result, err
+	}
+	if err := workflow.ExecuteActivity(ctx, "SaveApplicationCompany", sqldb.SaveApplicationCompanyInput{
+		IdJobApplication: application.IdJobApplication, IdUser: application.UserId,
+		CachedCompanyID: result.CompanyID, LookupTime: workflow.Now(ctx).UTC(),
+	}).Get(ctx, nil); err != nil {
+		return Result{}, fmt.Errorf("link application company: %w", err)
+	}
+	publishApplicationCompanyUpdated(ctx, application)
 	return result, nil
 }
 
-func researchCompany(ctx workflow.Context, application sqldb.JobApplication, jobDescription string) (Result, error) {
-	data := promptData{
-		CompanyName: strings.TrimSpace(application.CompanyName), URL: application.Url, JobDescription: jobDescription,
+// ResolveCompanyWorkflow resolves the shared company profile without linking caller records.
+func ResolveCompanyWorkflow(ctx workflow.Context, input ResolveInput) (Result, error) {
+	input.CompanyName = strings.TrimSpace(input.CompanyName)
+	if input.CompanyName == "" {
+		return Result{}, nil
 	}
-	lookup, err := lookupCompany(ctx, application, data)
+	return resolveCompany(withResearchActivityOptions(ctx), input)
+}
+
+func withResearchActivityOptions(ctx workflow.Context) workflow.Context {
+	return workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: 2 * time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{
+			InitialInterval: time.Second, MaximumInterval: 15 * time.Second, MaximumAttempts: 3,
+		},
+	})
+}
+
+func resolveCompany(ctx workflow.Context, input ResolveInput) (Result, error) {
+	candidate, lookupTime, err := findCompany(ctx, input)
+	if err != nil || candidate.CompanyID != 0 || candidate.ResearchResults == nil {
+		return candidate, err
+	}
+
+	var company sqldb.CompanyMatch
+	if err := workflow.ExecuteActivity(ctx, "SaveResearchedCompany", sqldb.SaveResearchedCompanyInput{
+		PostingCompanyName: input.CompanyName, Company: *candidate.ResearchResults,
+		LookupTime: lookupTime, ResearchExpiry: workflow.Now(ctx).UTC().AddDate(0, 6, 0),
+	}).Get(ctx, &company); err != nil {
+		return Result{}, fmt.Errorf("save researched company: %w", err)
+	}
+	return Result{Researched: true, CompanyID: company.ID, ResearchResults: &company.CompanyDetails}, nil
+}
+
+func findCompany(ctx workflow.Context, input ResolveInput) (Result, time.Time, error) {
+	data := promptData{CompanyName: input.CompanyName, URL: input.URL, JobDescription: input.JobDescription}
+	lookup, err := lookupCompany(ctx, input, data)
+	if err != nil {
+		return Result{}, time.Time{}, err
+	}
+	if len(lookup.Matches) == 1 {
+		match := lookup.Matches[0]
+		return Result{CompanyID: match.ID, ResearchResults: &match.CompanyDetails}, lookup.ExpiresAfter, nil
+	}
+	result, err := researchOnWeb(ctx, input, data)
+	return result, lookup.ExpiresAfter, err
+}
+
+func researchAndLinkLegacy(ctx workflow.Context, application sqldb.JobApplication, input ResolveInput) (Result, error) {
+	result, lookupTime, err := findCompany(ctx, input)
 	if err != nil {
 		return Result{}, err
 	}
-
 	save := sqldb.SaveApplicationCompanyInput{
-		IdJobApplication: application.IdJobApplication, IdUser: application.UserId, LookupTime: lookup.ExpiresAfter,
+		IdJobApplication: application.IdJobApplication, IdUser: application.UserId,
+		LookupTime: lookupTime, CachedCompanyID: result.CompanyID,
 	}
-	var result Result
-	if len(lookup.Matches) == 1 {
-		save.CachedCompanyID = lookup.Matches[0].ID
-	} else {
-		result, err = researchOnWeb(ctx, application, data)
-		if err != nil || result.ResearchResults == nil {
-			return result, err
+	if result.CompanyID == 0 {
+		if result.ResearchResults == nil {
+			publishApplicationCompanyUpdated(ctx, application)
+			return result, nil
 		}
 		save.Researched = result.ResearchResults
 		save.ResearchExpiry = workflow.Now(ctx).UTC().AddDate(0, 6, 0)
@@ -80,6 +138,14 @@ func researchCompany(ctx workflow.Context, application sqldb.JobApplication, job
 	if err := workflow.ExecuteActivity(ctx, "SaveApplicationCompany", save).Get(ctx, &company); err != nil {
 		return Result{}, fmt.Errorf("save application company: %w", err)
 	}
-	result.ResearchResults = &company
-	return result, nil
+	publishApplicationCompanyUpdated(ctx, application)
+	return Result{Researched: result.Researched, ResearchResults: &company}, nil
+}
+
+func publishApplicationCompanyUpdated(ctx workflow.Context, application sqldb.JobApplication) {
+	if err := workflow.ExecuteActivity(ctx, "PublishRedisEvent", application.UserId,
+		string(realtimeevent.EventApplicationCompanyUpdated), map[string]string{"id": application.IdExternal.String()},
+	).Get(ctx, nil); err != nil {
+		workflow.GetLogger(ctx).Error("Failed to publish company update", "id_job_application", application.IdJobApplication, "error", err)
+	}
 }

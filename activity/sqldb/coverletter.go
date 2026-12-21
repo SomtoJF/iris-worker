@@ -3,6 +3,7 @@ package sqldb
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/SomtoJF/iris-api/model"
 	"gorm.io/gorm"
@@ -27,6 +28,60 @@ func (a *Activity) GetCoverLetter(ctx context.Context, input GetCoverLetterInput
 		return CoverLetter{}, err
 	}
 	return coverLetter, nil
+}
+
+type GetCoverLetterCompanyInput struct {
+	IdCoverLetter    uint
+	IdJobApplication *uint
+	IdUser           uint
+}
+
+type CoverLetterCompany struct {
+	CompanyMatch
+	ResearchExpiry time.Time
+}
+
+func (a *Activity) GetCoverLetterCompany(ctx context.Context, input GetCoverLetterCompanyInput) (*CoverLetterCompany, error) {
+	db := a.db.WithContext(ctx)
+	owner := db.Model(&CoverLetter{}).Where("id_cover_letter = ? AND id_job_application IS NULL", input.IdCoverLetter)
+	if input.IdJobApplication != nil {
+		owner = db.Model(&JobApplication{}).Where("id_job_application = ?", *input.IdJobApplication)
+	}
+	owner = owner.Select("id_company").Where("id_user = ? AND deleted_at IS NULL", input.IdUser)
+	var company model.Company
+	err := db.Where("id_company = (?) AND deleted_at IS NULL", owner).Take(&company).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &CoverLetterCompany{
+		CompanyMatch:   CompanyMatch{ID: company.IdCompany, CompanyDetails: companyDetails(company)},
+		ResearchExpiry: company.ResearchExpiry,
+	}, nil
+}
+
+type LinkCoverLetterCompanyInput struct {
+	IdCoverLetter uint
+	IdUser        uint
+	CompanyID     uint
+	WorkflowID    string
+}
+
+func (a *Activity) LinkCoverLetterCompany(ctx context.Context, input LinkCoverLetterCompanyInput) error {
+	result := a.db.WithContext(ctx).Model(&CoverLetter{}).
+		Where("id_cover_letter = ? AND id_user = ? AND deleted_at IS NULL AND id_job_application IS NULL", input.IdCoverLetter, input.IdUser).
+		Where("workflow_id = ?", input.WorkflowID).
+		Where("EXISTS (SELECT 1 FROM company WHERE id_company = ? AND deleted_at IS NULL)", input.CompanyID).
+		UpdateColumn("id_company", input.CompanyID)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 type UpsertCoverLetterInput struct {

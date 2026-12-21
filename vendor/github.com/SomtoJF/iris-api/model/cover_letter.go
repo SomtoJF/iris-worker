@@ -23,6 +23,8 @@ type CoverLetter struct {
 	Resume           Resume            `gorm:"foreignKey:ResumeId;references:IdResume"`
 	JobApplicationId *uint             `gorm:"column:id_job_application;uniqueIndex"`
 	JobApplication   *JobApplication   `gorm:"foreignKey:JobApplicationId;references:IdJobApplication"`
+	CompanyID        *uint             `gorm:"column:id_company;index:idx_cover_letter_company" json:"-"`
+	Company          *Company          `gorm:"foreignKey:CompanyID;references:IdCompany;constraint:OnDelete:SET NULL" json:"-"`
 	Status           CoverLetterStatus `gorm:"type:varchar(50);not null;index"`
 	Body             *string           `gorm:"type:text"`
 	JobTitle         string            `gorm:"type:varchar(255);not null"`

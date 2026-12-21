@@ -49,6 +49,9 @@ var blockedPathSegments = []string{
 // ── data fetching ──
 
 type coverLetterFetchedData struct {
+	CompanyProfile     *sqldb.CompanyDetails
+	JobURL             string
+	IdJobApplication   *uint
 	Resume             sqldb.Resume
 	CompanyName        string
 	JobTitle           string
@@ -80,6 +83,11 @@ func fetchCoverLetterData(ctx workflow.Context, input CoverLetterWorkflowInput, 
 		return data, nil
 	}
 
+		data.JobURL = coverLetter.Url
+		data.IdJobApplication = coverLetter.JobApplicationId
+		if data.IdJobApplication == nil {
+			data.IdJobApplication = input.IdJobApplication
+		}
 	if input.IdJobApplication == nil {
 		return data, fmt.Errorf("cover letter workflow requires id_cover_letter or id_job_application")
 	}
@@ -106,6 +114,8 @@ func fetchCoverLetterData(ctx workflow.Context, input CoverLetterWorkflowInput, 
 		} else if jobApplication.JobApplicationData != nil {
 			data.CurrentCoverLetter = jobApplication.JobApplicationData.CoverLetter
 		}
+	data.JobURL = jobApplication.Url
+	data.IdJobApplication = input.IdJobApplication
 	}
 
 	return data, nil

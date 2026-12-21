@@ -51,7 +51,7 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 			var suite testsuite.WorkflowTestSuite
 			env := suite.NewTestWorkflowEnvironment()
 			env.SetStartTime(now)
-			var searchCount, saveCount, eventCount int
+			var searchCount, saveCount, linkCount, eventCount int
 			posting := tc.posting
 			if posting == "" {
 				posting = company.CompanyName
@@ -95,24 +95,24 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 			env.RegisterActivityWithOptions(func(context.Context, web.ScrapeWebPageInput) (web.ScrapeWebPageOutput, error) {
 				return web.ScrapeWebPageOutput{Data: "Acme makes widgets."}, nil
 			}, activity.RegisterOptions{Name: "ScrapeWebPage"})
-			env.RegisterActivityWithOptions(func(_ context.Context, input sqldb.SaveApplicationCompanyInput) (sqldb.CompanyDetails, error) {
+			env.RegisterActivityWithOptions(func(_ context.Context, input sqldb.SaveResearchedCompanyInput) (sqldb.CompanyMatch, error) {
 				saveCount++
-				if input.IdJobApplication != 14 || input.IdUser != 7 {
-					t.Errorf("unexpected application scope: %+v", input)
+				if input.PostingCompanyName != posting || input.Company != company || !input.ResearchExpiry.Equal(now.AddDate(0, 6, 0)) {
+					t.Errorf("unexpected researched write: %+v", input)
 				}
-				if tc.wantWeb {
-					if input.Researched == nil || !input.ResearchExpiry.Equal(now.AddDate(0, 6, 0)) {
-						t.Errorf("unexpected researched write: %+v", input)
-					}
-				} else if input.CachedCompanyID != 42 || input.Researched != nil || !input.ResearchExpiry.IsZero() {
-					t.Errorf("unexpected cached write: %+v", input)
+				return cached, nil
+			}, activity.RegisterOptions{Name: "SaveResearchedCompany"})
+			env.RegisterActivityWithOptions(func(_ context.Context, input sqldb.SaveApplicationCompanyInput) (sqldb.CompanyDetails, error) {
+				linkCount++
+				if input.IdJobApplication != 14 || input.IdUser != 7 || input.CachedCompanyID != 42 || input.Researched != nil {
+					t.Errorf("unexpected application link: %+v", input)
 				}
 				return company, nil
 			}, activity.RegisterOptions{Name: "SaveApplicationCompany"})
 			env.RegisterActivityWithOptions(func(_ context.Context, userID uint, event string, data map[string]string) error {
 				eventCount++
 				if userID != 7 || event != string(realtimeevent.EventApplicationCompanyUpdated) || data["id"] != applicationID.String() ||
-					(tc.wantSave && saveCount == 0) {
+					linkCount == 0 {
 					t.Errorf("unexpected event: %d %s %v", userID, event, data)
 				}
 				return nil
@@ -120,18 +120,20 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 
 			env.ExecuteWorkflow(CompanyResearchWorkflow, Input{IdJobApplication: 14, JobDescription: "Acme makes widgets"})
 			require.Equal(t, tc.wantWeb, searchCount == 1)
-			require.Equal(t, tc.wantSave, saveCount == 1)
+			require.Equal(t, tc.wantWeb && tc.wantSave, saveCount == 1)
+			require.Equal(t, tc.wantSave, linkCount == 1)
 			if tc.lookupErr != nil || tc.webErr != nil {
 				require.Error(t, env.GetWorkflowError())
 				require.Zero(t, eventCount)
 				return
 			}
 			require.NoError(t, env.GetWorkflowError())
-			require.Equal(t, 1, eventCount)
+			require.Equal(t, linkCount, eventCount)
 			var result Result
 			require.NoError(t, env.GetWorkflowResult(&result))
 			require.Equal(t, tc.wantWeb, result.Researched)
 			if tc.wantSave {
+				require.Equal(t, cached.ID, result.CompanyID)
 				require.Equal(t, &company, result.ResearchResults)
 			} else {
 				require.Nil(t, result.ResearchResults)

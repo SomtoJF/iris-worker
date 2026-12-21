@@ -48,6 +48,7 @@ type coverLetterPromptData struct {
 	CandidateResume    string                   `json:"candidate_resume"`
 	CompanyPages       []sqldb.WebsiteCachePage `json:"company_pages"`
 	CurrentCoverLetter string                   `json:"current_cover_letter,omitempty"`
+	CompanyProfile     *sqldb.CompanyDetails    `json:"company_profile,omitempty"`
 	EditInstructions   string                   `json:"edit_instructions,omitempty"`
 }
 
@@ -138,16 +139,15 @@ func CoverLetterWorkflow(ctx workflow.Context, input CoverLetterWorkflowInput) (
 	}, nil
 }
 
-// generateCoverLetterForInput routes between the full-analysis write and the
-// lightweight edit based on isFullAnalysis. Web research runs only for the
-// full-analysis path.
 func generateCoverLetterForInput(ctx workflow.Context, input CoverLetterWorkflowInput, data coverLetterFetchedData, isFullAnalysis bool) (coverLetterLLMResponse, error) {
 	if isFullAnalysis {
-		companyPages := gatherCompanyInfo(ctx,
-			strings.TrimSpace(data.CompanyName),
-			strings.TrimSpace(data.JobDescription),
-			input.IdUser, input.IdJobApplication)
-		return generateCoverLetterFromData(ctx, input, data, companyPages)
+		if workflow.GetVersion(ctx, "shared-company-profile", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+			pages := gatherCompanyInfo(ctx, strings.TrimSpace(data.CompanyName), strings.TrimSpace(data.JobDescription),
+				input.IdUser, input.IdJobApplication)
+			return generateCoverLetterFromData(ctx, input, data, pages)
+		}
+		data.CompanyProfile = getCompanyProfile(ctx, input, data)
+		return generateCoverLetterFromData(ctx, input, data, nil)
 	}
 
 	if data.CurrentCoverLetter == nil || strings.TrimSpace(*data.CurrentCoverLetter) == "" {
@@ -189,6 +189,7 @@ func generateCoverLetterFromData(ctx workflow.Context, input CoverLetterWorkflow
 		CandidateResume:  strings.TrimSpace(data.Resume.Content),
 		CompanyPages:     companyPages,
 	}
+		CompanyProfile:   data.CompanyProfile,
 	if input.EditInstructions != nil {
 		promptData.EditInstructions = strings.TrimSpace(input.EditInstructions.Instructions)
 		if data.CurrentCoverLetter != nil {

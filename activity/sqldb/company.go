@@ -60,6 +60,26 @@ type SaveApplicationCompanyInput struct {
 	ResearchExpiry   time.Time
 }
 
+type SaveResearchedCompanyInput struct {
+	PostingCompanyName string
+	Company            CompanyDetails
+	LookupTime         time.Time
+	ResearchExpiry     time.Time
+}
+
+func (a *Activity) SaveResearchedCompany(ctx context.Context, input SaveResearchedCompanyInput) (CompanyMatch, error) {
+	var company model.Company
+	err := a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		company, err = saveResearchedCompany(tx, input)
+		return err
+	})
+	if err != nil {
+		return CompanyMatch{}, err
+	}
+	return CompanyMatch{ID: company.IdCompany, CompanyDetails: companyDetails(company)}, nil
+}
+
 func (a *Activity) SaveApplicationCompany(ctx context.Context, input SaveApplicationCompanyInput) (CompanyDetails, error) {
 	var company model.Company
 	err := a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -73,7 +93,10 @@ func (a *Activity) SaveApplicationCompany(ctx context.Context, input SaveApplica
 
 		var err error
 		if input.Researched != nil {
-			company, err = saveResearchedCompany(tx, input, application.CompanyName)
+			company, err = saveResearchedCompany(tx, SaveResearchedCompanyInput{
+				PostingCompanyName: application.CompanyName, Company: *input.Researched,
+				LookupTime: input.LookupTime, ResearchExpiry: input.ResearchExpiry,
+			})
 		} else {
 			err = tx.Clauses(clause.Locking{Strength: "SHARE"}).
 				Where("id_company = ? AND deleted_at IS NULL AND research_expiry > ?", input.CachedCompanyID, input.LookupTime).
@@ -93,7 +116,7 @@ func (a *Activity) SaveApplicationCompany(ctx context.Context, input SaveApplica
 	return companyDetails(company), nil
 }
 
-func saveResearchedCompany(tx *gorm.DB, input SaveApplicationCompanyInput, applicationName string) (model.Company, error) {
+func saveResearchedCompany(tx *gorm.DB, input SaveResearchedCompanyInput) (model.Company, error) {
 	company, err := upsertResearchedCompany(tx, input)
 	if err != nil {
 		return model.Company{}, err
@@ -104,17 +127,17 @@ func saveResearchedCompany(tx *gorm.DB, input SaveApplicationCompanyInput, appli
 		SELECT ?, lower(name) FROM (VALUES (CAST(? AS text)), (CAST(? AS text))) AS names(name)
 		WHERE name <> ''
 		ON CONFLICT (id_company, alias) DO NOTHING
-	`, company.IdCompany, strings.TrimSpace(applicationName), strings.TrimSpace(input.Researched.CompanyName)).Error; err != nil {
+	`, company.IdCompany, strings.TrimSpace(input.PostingCompanyName), strings.TrimSpace(input.Company.CompanyName)).Error; err != nil {
 		return model.Company{}, err
 	}
 	return company, nil
 }
 
-func upsertResearchedCompany(tx *gorm.DB, input SaveApplicationCompanyInput) (model.Company, error) {
+func upsertResearchedCompany(tx *gorm.DB, input SaveResearchedCompanyInput) (model.Company, error) {
 	company := model.Company{
-		CompanyName:    input.Researched.CompanyName,
-		Domain:         input.Researched.Domain,
-		Description:    input.Researched.Description,
+		CompanyName:    input.Company.CompanyName,
+		Domain:         input.Company.Domain,
+		Description:    input.Company.Description,
 		ResearchExpiry: input.ResearchExpiry,
 	}
 	result := tx.Clauses(clause.OnConflict{

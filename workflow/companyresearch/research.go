@@ -30,9 +30,9 @@ type promptData struct {
 	JobDescription string
 }
 
-func lookupCompany(ctx workflow.Context, application sqldb.JobApplication, data promptData) (tools.SearchCompanyResult, error) {
+func lookupCompany(ctx workflow.Context, input ResolveInput, data promptData) (tools.SearchCompanyResult, error) {
 	data.Lookup = true
-	_, outcomes, err := runAgent(ctx, application, data, tools.SearchCompany, nil, 2)
+	_, outcomes, err := runAgent(ctx, input, data, tools.SearchCompany, nil, 2)
 	if err != nil {
 		return tools.SearchCompanyResult{}, err
 	}
@@ -55,8 +55,8 @@ func lookupCompany(ctx workflow.Context, application sqldb.JobApplication, data 
 	return tools.SearchCompanyResult{}, fmt.Errorf("agent did not look up the application company")
 }
 
-func researchOnWeb(ctx workflow.Context, application sqldb.JobApplication, data promptData) (Result, error) {
-	response, outcomes, err := runAgent(ctx, application, data, tools.WebSearch, resultSchema(), 4)
+func researchOnWeb(ctx workflow.Context, input ResolveInput, data promptData) (Result, error) {
+	response, outcomes, err := runAgent(ctx, input, data, tools.WebSearch, resultSchema(), 4)
 	if err != nil {
 		return Result{}, err
 	}
@@ -74,7 +74,7 @@ func researchOnWeb(ctx workflow.Context, application sqldb.JobApplication, data 
 	return result, nil
 }
 
-func runAgent(ctx workflow.Context, application sqldb.JobApplication, data promptData, tool tools.ID, schema map[string]any, rounds int) (types.AIPIResponse, []agent.ToolResult, error) {
+func runAgent(ctx workflow.Context, input ResolveInput, data promptData, tool tools.ID, schema map[string]any, rounds int) (types.AIPIResponse, []agent.ToolResult, error) {
 	var system, user bytes.Buffer
 	if err := prompts.ExecuteTemplate(&system, "system.go.tmpl", data); err != nil {
 		return types.AIPIResponse{}, nil, err
@@ -88,7 +88,7 @@ func runAgent(ctx workflow.Context, application sqldb.JobApplication, data promp
 		Context: ctx, SystemPrompt: system.String(), UserPrompt: user.String(),
 		Model: "deepseek/deepseek-v4-flash", MaxRounds: rounds, ToolChoice: string(tool),
 		Tools: []agent.ToolItem{{ID: tool}}, ResponseSchema: schema,
-		IdUser: application.UserId, IdJobApplication: &application.IdJobApplication,
+		IdUser: input.IdUser, IdJobApplication: input.IdJobApplication,
 		OnToolResult: func(outcome agent.ToolResult) { outcomes = append(outcomes, outcome) },
 	})
 	if err != nil {

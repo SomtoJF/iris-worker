@@ -79,6 +79,7 @@ func registerJobApplicationWorkflows(w worker.Worker) {
 	w.RegisterWorkflow(autofill.AutofillApplicationWorkflow)
 	w.RegisterWorkflow(initiateapplication.InitiateApplicationWorkflow)
 	w.RegisterWorkflow(companyresearch.CompanyResearchWorkflow)
+	w.RegisterWorkflow(companyresearch.ResolveCompanyWorkflow)
 	w.RegisterWorkflow(processresume.ProcessResumeWorkflow)
 	w.RegisterWorkflow(coverletter.CoverLetterWorkflow)
 	w.RegisterWorkflow(submitapplication.SubmitApplicationWorkflow)

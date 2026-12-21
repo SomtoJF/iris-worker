@@ -43,5 +43,11 @@
     </page>
   {{end}}
   </company_research>
+{{end}}{{if .CompanyProfile}}
+  <company_profile>
+    <name>{{.CompanyProfile.CompanyName}}</name>
+    <domain>{{.CompanyProfile.Domain}}</domain>
+    <description>{{.CompanyProfile.Description}}</description>
+  </company_profile>
 {{end}}
 </user>
