@@ -38,6 +38,28 @@ func (s *resumeStoreStub) AssignApplicationResume(_ context.Context, _, _, _, se
 	return selectedID, nil
 }
 
+func (s *resumeStoreStub) AssignCoverLetterResume(_ context.Context, _, _ uint, _ string, _, selectedID uint) (uint, error) {
+	s.assigned = selectedID
+	return selectedID, nil
+}
+
+func TestSelectCoverLetterResume(t *testing.T) {
+	decider := &resumeDeciderStub{decision: "resume_2"}
+	store := &resumeStoreStub{candidates: []sqldb.ResumeCandidate{
+		{ID: 5, Content: "Product portfolio"},
+		{ID: 7, Content: "Go and Postgres"},
+	}}
+	selector := NewResumeSelector(NewActivity(decider), store)
+	id, err := selector.SelectCoverLetterResume(context.Background(), CoverLetterResumeSelectionInput{
+		CoverLetterID: 2, WorkflowID: "cover-letter-test", UserID: 8, FallbackID: 5, JobDescription: "Backend engineer",
+	})
+	require.NoError(t, err)
+	require.Equal(t, uint(7), id)
+	require.Equal(t, id, store.assigned)
+	require.NotNil(t, decider.req)
+	require.Nil(t, decider.req.IdJobApplication)
+}
+
 func TestSelectApplicationResume(t *testing.T) {
 	candidates := []sqldb.ResumeCandidate{
 		{ID: 5, Content: "Product portfolio"},

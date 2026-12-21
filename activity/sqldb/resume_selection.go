@@ -61,6 +61,35 @@ func (s *ResumeSelectionStore) AssignApplicationResume(ctx context.Context, user
 	return resumeID, err
 }
 
+func (s *ResumeSelectionStore) AssignCoverLetterResume(ctx context.Context, userID, coverLetterID uint, workflowID string, fallbackID, selectedID uint) (uint, error) {
+	var resumeID uint
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var letter model.CoverLetter
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id_cover_letter", "id_resume").
+			Where("id_cover_letter = ? AND id_user = ? AND deleted_at IS NULL AND id_job_application IS NULL", coverLetterID, userID).
+			Where("workflow_id = ? AND status = ?", workflowID, model.CoverLetterStatusProcessing).
+			Take(&letter).Error; err != nil {
+			return err
+		}
+		if letter.ResumeId != fallbackID {
+			var err error
+			resumeID, err = findLiveResume(tx, userID, letter.ResumeId)
+			return err
+		}
+		id, err := resolveLiveResume(tx, userID, selectedID, fallbackID)
+		if err != nil {
+			return err
+		}
+		resumeID = id
+		if id == letter.ResumeId {
+			return nil
+		}
+		return tx.Model(&letter).Update("id_resume", id).Error
+	})
+	return resumeID, err
+}
+
 func liveUserResumes(db *gorm.DB, userID uint) *gorm.DB {
 	return db.Model(&model.Resume{}).Where("id_user = ? AND deleted_at IS NULL", userID)
 }

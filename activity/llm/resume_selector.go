@@ -18,9 +18,18 @@ type ResumeSelectionInput struct {
 	JobDescription string `json:"job_description"`
 }
 
+type CoverLetterResumeSelectionInput struct {
+	CoverLetterID  uint   `json:"cover_letter_id"`
+	WorkflowID     string `json:"workflow_id"`
+	UserID         uint   `json:"user_id"`
+	FallbackID     uint   `json:"fallback_id"`
+	JobDescription string `json:"job_description"`
+}
+
 type resumeSelectionStore interface {
 	ListResumeCandidates(context.Context, uint) ([]sqldb.ResumeCandidate, error)
 	AssignApplicationResume(context.Context, uint, uint, uint, uint) (uint, error)
+	AssignCoverLetterResume(context.Context, uint, uint, string, uint, uint) (uint, error)
 }
 
 type ResumeSelector struct {
@@ -33,21 +42,36 @@ func NewResumeSelector(decider *Activity, store resumeSelectionStore) *ResumeSel
 }
 
 func (s *ResumeSelector) SelectApplicationResume(ctx context.Context, input ResumeSelectionInput) (uint, error) {
-	resumes, err := s.store.ListResumeCandidates(ctx, input.UserID)
+	selected, err := s.selectResume(ctx, input.UserID, &input.ApplicationID, input.FallbackID, input.JobDescription)
 	if err != nil {
 		return 0, err
 	}
-	selected := s.chooseResume(ctx, input, resumes)
 	return s.store.AssignApplicationResume(ctx, input.UserID, input.ApplicationID, input.FallbackID, selected)
 }
 
-func (s *ResumeSelector) chooseResume(ctx context.Context, input ResumeSelectionInput, resumes []sqldb.ResumeCandidate) uint {
-	if strings.TrimSpace(input.JobDescription) == "" {
-		return input.FallbackID
+func (s *ResumeSelector) SelectCoverLetterResume(ctx context.Context, input CoverLetterResumeSelectionInput) (uint, error) {
+	selected, err := s.selectResume(ctx, input.UserID, nil, input.FallbackID, input.JobDescription)
+	if err != nil {
+		return 0, err
+	}
+	return s.store.AssignCoverLetterResume(ctx, input.UserID, input.CoverLetterID, input.WorkflowID, input.FallbackID, selected)
+}
+
+func (s *ResumeSelector) selectResume(ctx context.Context, userID uint, applicationID *uint, fallbackID uint, jobDescription string) (uint, error) {
+	resumes, err := s.store.ListResumeCandidates(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	return s.chooseResume(ctx, userID, applicationID, fallbackID, jobDescription, resumes), nil
+}
+
+func (s *ResumeSelector) chooseResume(ctx context.Context, userID uint, applicationID *uint, fallbackID uint, jobDescription string, resumes []sqldb.ResumeCandidate) uint {
+	if strings.TrimSpace(jobDescription) == "" {
+		return fallbackID
 	}
 	choices := make(map[string]uint, len(resumes))
 	criteria := make(map[string]string, len(resumes))
-	state := map[string]string{"job_description": input.JobDescription}
+	state := map[string]string{"job_description": jobDescription}
 	for _, resume := range resumes {
 		content := strings.TrimSpace(resume.Content)
 		if content == "" {
@@ -57,13 +81,13 @@ func (s *ResumeSelector) chooseResume(ctx context.Context, input ResumeSelection
 		choices[label] = resume.ID
 		state[label] = content
 		criteria[label] = "Choose " + label + " if its evidence best matches the job."
-		if resume.ID == input.FallbackID {
+		if resume.ID == fallbackID {
 			state["default_resume"] = label
 		}
 	}
 	switch len(choices) {
 	case 0:
-		return input.FallbackID
+		return fallbackID
 	case 1:
 		return choices["resume_1"]
 	}
@@ -80,8 +104,8 @@ func (s *ResumeSelector) chooseResume(ctx context.Context, input ResumeSelection
 				Criteria:     criteria,
 			},
 		},
-		IdUser:           input.UserID,
-		IdJobApplication: &input.ApplicationID,
+		IdUser:           userID,
+		IdJobApplication: applicationID,
 	})
 	if err == nil {
 		answer := result.Answers["best_resume"]
@@ -90,7 +114,7 @@ func (s *ResumeSelector) chooseResume(ctx context.Context, input ResumeSelection
 		}
 	}
 	if activity.IsActivity(ctx) {
-		activity.GetLogger(ctx).Warn("Resume decider did not produce a usable choice", "application_id", input.ApplicationID)
+		activity.GetLogger(ctx).Warn("Resume decider did not produce a usable choice", "user_id", userID)
 	}
-	return input.FallbackID
+	return fallbackID
 }

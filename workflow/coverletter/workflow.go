@@ -32,7 +32,8 @@ type CoverLetterWorkflowInput struct {
 	// UltraWrite only applies when EditInstructions is set: true runs the full
 	// analysis write instead of the lightweight edit. Ignored when generating
 	// from scratch (no EditInstructions), where the full analysis always runs.
-	UltraWrite bool `json:"ultra_write,omitempty"`
+	UltraWrite       bool `json:"ultra_write,omitempty"`
+	ResumeAutoSelect bool `json:"resume_auto_select,omitempty"`
 }
 
 type EditInstructions struct {
@@ -47,8 +48,8 @@ type coverLetterPromptData struct {
 	JobDescription     string                   `json:"job_description"`
 	CandidateResume    string                   `json:"candidate_resume"`
 	CompanyPages       []sqldb.WebsiteCachePage `json:"company_pages"`
-	CurrentCoverLetter string                   `json:"current_cover_letter,omitempty"`
 	CompanyProfile     *sqldb.CompanyDetails    `json:"company_profile,omitempty"`
+	CurrentCoverLetter string                   `json:"current_cover_letter,omitempty"`
 	EditInstructions   string                   `json:"edit_instructions,omitempty"`
 }
 
@@ -188,8 +189,8 @@ func generateCoverLetterFromData(ctx workflow.Context, input CoverLetterWorkflow
 		JobDescription:   strings.TrimSpace(data.JobDescription),
 		CandidateResume:  strings.TrimSpace(data.Resume.Content),
 		CompanyPages:     companyPages,
-	}
 		CompanyProfile:   data.CompanyProfile,
+	}
 	if input.EditInstructions != nil {
 		promptData.EditInstructions = strings.TrimSpace(input.EditInstructions.Instructions)
 		if data.CurrentCoverLetter != nil {

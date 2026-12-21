@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SomtoJF/iris-worker/activity/llm"
 	"github.com/SomtoJF/iris-worker/activity/sqldb"
 	"github.com/SomtoJF/iris-worker/activity/web"
 	"github.com/SomtoJF/iris-worker/aipi/types"
@@ -37,12 +38,14 @@ func TestCoverLetterCompanyContext(t *testing.T) {
 		edit        bool
 		ultraWrite  bool
 		legacy      bool
+		autoSelect  bool
 		linked      *sqldb.CoverLetterCompany
 		research    bool
 		researchErr error
 		wantProfile bool
 	}{
 		{name: "standalone resolves and links", research: true, wantProfile: true},
+		{name: "standalone uses auto-selected resume", autoSelect: true, research: true, wantProfile: true},
 		{name: "UltraWrite reuses fresh profile", edit: true, ultraWrite: true, linked: fresh, wantProfile: true},
 		{name: "expired standalone refreshes", linked: &expired, research: true, wantProfile: true},
 		{name: "extension inherits even an expired profile", attached: true, linked: &expired, wantProfile: true},
@@ -57,7 +60,7 @@ func TestCoverLetterCompanyContext(t *testing.T) {
 			var suite testsuite.WorkflowTestSuite
 			env := suite.NewTestWorkflowEnvironment()
 			env.SetStartTime(now)
-			input := CoverLetterWorkflowInput{IdCoverLetter: 10, IdUser: 7, UltraWrite: tc.ultraWrite}
+			input := CoverLetterWorkflowInput{IdCoverLetter: 10, IdUser: 7, UltraWrite: tc.ultraWrite, ResumeAutoSelect: tc.autoSelect}
 			var attachedTo *uint
 			if tc.attached {
 				attachedTo = &applicationID
@@ -70,12 +73,23 @@ func TestCoverLetterCompanyContext(t *testing.T) {
 				input.EditInstructions = &EditInstructions{Instructions: "Shorten it."}
 			}
 			env.RegisterActivityWithOptions(func(context.Context, sqldb.GetCoverLetterInput) (sqldb.CoverLetter, error) {
-				return sqldb.CoverLetter{JobApplicationId: attachedTo, ResumeId: 1, Body: &draft, CompanyName: "Acme", Url: "https://jobs.example.org/acme"}, nil
+				return sqldb.CoverLetter{IdCoverLetter: 10, JobApplicationId: attachedTo, ResumeId: 1, Body: &draft, CompanyName: "Acme", Url: "https://jobs.example.org/acme", JobDescription: "Build Go services."}, nil
 			}, activity.RegisterOptions{Name: "GetCoverLetter"})
 			env.RegisterActivityWithOptions(func(context.Context, sqldb.GetJobApplicationInput) (sqldb.JobApplication, error) {
 				return sqldb.JobApplication{ResumeId: 1, CompanyName: "Acme"}, nil
 			}, activity.RegisterOptions{Name: "GetJobApplication"})
-			env.RegisterActivityWithOptions(func(context.Context, uint) (sqldb.Resume, error) {
+			if tc.autoSelect {
+				env.RegisterActivityWithOptions(func(_ context.Context, req llm.CoverLetterResumeSelectionInput) (uint, error) {
+					if req.CoverLetterID != 10 || req.UserID != 7 || req.FallbackID != 1 || req.WorkflowID == "" || req.JobDescription != "Build Go services." {
+						t.Errorf("unexpected selection input: %+v", req)
+					}
+					return 2, nil
+				}, activity.RegisterOptions{Name: "SelectCoverLetterResume"})
+			}
+			env.RegisterActivityWithOptions(func(_ context.Context, id uint) (sqldb.Resume, error) {
+				if id == 2 {
+					return sqldb.Resume{Content: "Auto-selected backend résumé."}, nil
+				}
 				return sqldb.Resume{Content: "Test résumé."}, nil
 			}, activity.RegisterOptions{Name: "GetResumeByID"})
 			if tc.legacy {
@@ -108,6 +122,9 @@ func TestCoverLetterCompanyContext(t *testing.T) {
 				}, activity.RegisterOptions{Name: "LinkCoverLetterCompany"})
 			}
 			env.RegisterActivityWithOptions(func(_ context.Context, req types.AIPIRequest) (types.AIPIResponse, error) {
+				if tc.autoSelect {
+					require.Contains(t, req.UserMessage, "Auto-selected backend résumé.")
+				}
 				if tc.wantProfile {
 					require.Contains(t, req.UserMessage, "<description>Makes widgets.</description>")
 				} else {

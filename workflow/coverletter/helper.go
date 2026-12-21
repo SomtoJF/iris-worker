@@ -70,11 +70,24 @@ func fetchCoverLetterData(ctx workflow.Context, input CoverLetterWorkflowInput, 
 			return data, fmt.Errorf("get cover letter: %w", err)
 		}
 
-		if err := workflow.ExecuteActivity(ctx, "GetResumeByID", coverLetter.ResumeId).Get(ctx, &data.Resume); err != nil {
+		resumeID := coverLetter.ResumeId
+		if input.ResumeAutoSelect && !isEditMode && coverLetter.JobApplicationId == nil && input.IdJobApplication == nil {
+			selectedID, err := selectCoverLetterResume(ctx, input.IdUser, coverLetter)
+			if err != nil {
+				return data, fmt.Errorf("select cover letter resume: %w", err)
+			}
+			resumeID = selectedID
+		}
+		if err := workflow.ExecuteActivity(ctx, "GetResumeByID", resumeID).Get(ctx, &data.Resume); err != nil {
 			return data, fmt.Errorf("get resume by id: %w", err)
 		}
 
 		data.CompanyName = coverLetter.CompanyName
+		data.JobURL = coverLetter.Url
+		data.IdJobApplication = coverLetter.JobApplicationId
+		if data.IdJobApplication == nil {
+			data.IdJobApplication = input.IdJobApplication
+		}
 		data.JobTitle = coverLetter.JobTitle
 		data.JobDescription = coverLetter.JobDescription
 		if isEditMode {
@@ -83,11 +96,6 @@ func fetchCoverLetterData(ctx workflow.Context, input CoverLetterWorkflowInput, 
 		return data, nil
 	}
 
-		data.JobURL = coverLetter.Url
-		data.IdJobApplication = coverLetter.JobApplicationId
-		if data.IdJobApplication == nil {
-			data.IdJobApplication = input.IdJobApplication
-		}
 	if input.IdJobApplication == nil {
 		return data, fmt.Errorf("cover letter workflow requires id_cover_letter or id_job_application")
 	}
@@ -106,6 +114,8 @@ func fetchCoverLetterData(ctx workflow.Context, input CoverLetterWorkflowInput, 
 	}
 
 	data.CompanyName = jobApplication.CompanyName
+	data.JobURL = jobApplication.Url
+	data.IdJobApplication = input.IdJobApplication
 	data.JobTitle = jobApplication.JobTitle
 	data.JobDescription = jobApplication.JobDescription
 	if isEditMode {
@@ -114,8 +124,6 @@ func fetchCoverLetterData(ctx workflow.Context, input CoverLetterWorkflowInput, 
 		} else if jobApplication.JobApplicationData != nil {
 			data.CurrentCoverLetter = jobApplication.JobApplicationData.CoverLetter
 		}
-	data.JobURL = jobApplication.Url
-	data.IdJobApplication = input.IdJobApplication
 	}
 
 	return data, nil
