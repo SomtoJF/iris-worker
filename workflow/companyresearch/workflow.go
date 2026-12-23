@@ -20,6 +20,7 @@ type Result struct {
 	Researched      bool                  `json:"researched"`
 	ResearchResults *sqldb.CompanyDetails `json:"researchResults"`
 	CompanyID       uint                  `json:"companyId,omitempty"`
+	IndexedEvidence *IndexedEvidence      `json:"indexedEvidence,omitempty"`
 }
 
 type ResolveInput struct {
@@ -99,7 +100,9 @@ func resolveCompany(ctx workflow.Context, input ResolveInput) (Result, error) {
 	}).Get(ctx, &company); err != nil {
 		return Result{}, fmt.Errorf("save researched company: %w", err)
 	}
-	return Result{Researched: true, CompanyID: company.ID, ResearchResults: &company.CompanyDetails}, nil
+	candidate.CompanyID = company.ID
+	candidate.ResearchResults = &company.CompanyDetails
+	return candidate, nil
 }
 
 func findCompany(ctx workflow.Context, input ResolveInput) (Result, time.Time, error) {
@@ -139,7 +142,7 @@ func researchAndLinkLegacy(ctx workflow.Context, application sqldb.JobApplicatio
 		return Result{}, fmt.Errorf("save application company: %w", err)
 	}
 	publishApplicationCompanyUpdated(ctx, application)
-	return Result{Researched: result.Researched, ResearchResults: &company}, nil
+	return Result{Researched: result.Researched, ResearchResults: &company, IndexedEvidence: result.IndexedEvidence}, nil
 }
 
 func publishApplicationCompanyUpdated(ctx workflow.Context, application sqldb.JobApplication) {

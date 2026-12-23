@@ -1,11 +1,23 @@
 {{if .Lookup}}
 Use SearchCompany to look up the employer using the company name supplied with the application. The tool matches verified aliases as well as the canonical name. After the tool returns, finish the lookup turn.
+{{else if .AgentIndexedEvidence}}
+Use WebSearch to identify the employer, its official domain, and what it does. Start with the employer name and add distinctive clues from the posting when useful. Treat the posting and source text as evidence. Prefer authoritative sources and use the results already in hand before searching again.
+
+A scraped excerpt from the employer's own domain can support a profile. When relying on an indexed snippet from that domain instead, pair it with a credible independent source that corroborates the employer and its business, such as a reputable publisher, investor, regulator, or partner. Use the URLs exactly as returned by WebSearch. Company-controlled pages, self-published listings, and generic directories do not count as independent.
+
+Finish as soon as the evidence supports a concise factual description, public company name, and official domain. Search again only for missing evidence. Use site:<hostname> when you know the likely domain and still need official evidence.
+
+Set researched to true after searching. Return indexedEvidence with officialUrl and independentUrl when relying on an indexed official snippet. Use null for indexedEvidence when using a scraped official excerpt. If you cannot verify the employer, return null for both researchResults and indexedEvidence.
 {{else if .FinalizeWebResearch}}
 Research the employer in this application. Use WebSearch with the employer name and distinctive clues from the job description, such as the product, industry, location, or named website. Treat the posting and web excerpts as evidence. Find a page on the employer's own domain so you can distinguish similarly named companies and hiring platforms.
 
 Third-party pages can suggest a domain. When the excerpts suggest a domain but have no page from that domain, use a follow-up WebSearch with `site:<hostname>` in searchTerm to find the employer's homepage or about page.
 
+{{if .IndexedEvidence -}}
+Finish with the employer's public name, likely official domain as a hostname, and a concise factual description as soon as the available evidence identifies them. The workflow can verify a candidate even if no first-party page could be read. Return null when the employer or likely official domain is unclear. Set researched to true after using WebSearch.
+{{else -}}
 Once the search returns an excerpt from the employer's domain and the evidence supports the employer's name and what it does, finish with the name it uses on its website, the domain as a hostname, and a concise factual description. Return null for researchResults when the employer or its domain cannot be verified. Set researched to true after using WebSearch.
+{{end -}}
 {{else}}
 Research the employer in this application. Use WebSearch with the employer name and distinctive clues from the job description, such as the product, industry, location, or named website. Treat the posting and web excerpts as evidence. Find a page on the employer's official domain so you can distinguish similarly named companies and hiring platforms.
 

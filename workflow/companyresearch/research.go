@@ -23,14 +23,21 @@ var promptFiles embed.FS
 
 var prompts = template.Must(template.ParseFS(promptFiles, "prompts/*.go.tmpl"))
 
-const finalizeWebResearchVersion = "finalize-company-web-research"
+const (
+	finalizeWebResearchVersion = "finalize-company-web-research"
+	indexedEvidenceVersion     = "company-research-indexed-evidence"
+	companyResearchModel       = "deepseek/deepseek-v4-flash"
+	webResearchRounds          = 5
+)
 
 type promptData struct {
-	Lookup              bool
-	FinalizeWebResearch bool
-	CompanyName         string
-	URL                 string
-	JobDescription      string
+	Lookup               bool
+	FinalizeWebResearch  bool
+	IndexedEvidence      bool
+	AgentIndexedEvidence bool
+	CompanyName          string
+	URL                  string
+	JobDescription       string
 }
 
 func lookupCompany(ctx workflow.Context, input ResolveInput, data promptData) (tools.SearchCompanyResult, error) {
@@ -61,12 +68,15 @@ func lookupCompany(ctx workflow.Context, input ResolveInput, data promptData) (t
 func researchOnWeb(ctx workflow.Context, input ResolveInput, data promptData) (Result, error) {
 	// Histories already in web research retain the original prompt and round behavior.
 	data.FinalizeWebResearch = workflow.GetVersion(ctx, finalizeWebResearchVersion, workflow.DefaultVersion, 1) == 1
-	response, outcomes, err := runAgent(ctx, input, data, tools.WebSearch, resultSchema(), 5)
+	indexedVersion := workflow.GetVersion(ctx, indexedEvidenceVersion, workflow.DefaultVersion, 3)
+	data.IndexedEvidence = indexedVersion != workflow.DefaultVersion
+	data.AgentIndexedEvidence = indexedVersion >= 3
+	response, outcomes, err := runAgent(ctx, input, data, tools.WebSearch, resultSchema(data.AgentIndexedEvidence), webResearchRounds)
 	if err != nil {
 		return Result{}, err
 	}
 
-	hosts, err := searchSourceHosts(outcomes)
+	sources, err := searchSources(outcomes)
 	if err != nil {
 		return Result{}, err
 	}
@@ -74,9 +84,22 @@ func researchOnWeb(ctx workflow.Context, input ResolveInput, data promptData) (R
 	if err := json.Unmarshal([]byte(response.Content), &result); err != nil {
 		return Result{}, fmt.Errorf("decode company research: %w", err)
 	}
-	result.Researched = true
-	result.ResearchResults = validateCompany(result.ResearchResults, hosts)
-	return result, nil
+	company := result.ResearchResults
+	indexed := result.IndexedEvidence
+	result = Result{Researched: true, ResearchResults: validateCompany(company, scrapedSourceHosts(sources))}
+	if result.ResearchResults != nil || !data.IndexedEvidence || !hasCompanyDetails(company) {
+		return result, nil
+	}
+	if data.AgentIndexedEvidence {
+		if evidence := validateIndexedEvidence(company.Domain, indexed, sources); evidence != nil {
+			result.ResearchResults = company
+			result.IndexedEvidence = evidence
+		}
+		return result, nil
+	}
+
+	result.ResearchResults, result.IndexedEvidence, err = verifyIndexedCompany(ctx, input, *company, indexedVersion >= 2)
+	return result, err
 }
 
 func runAgent(ctx workflow.Context, input ResolveInput, data promptData, tool tools.ID, schema map[string]any, rounds int) (types.AIPIResponse, []agent.ToolResult, error) {
@@ -89,11 +112,15 @@ func runAgent(ctx workflow.Context, input ResolveInput, data promptData, tool to
 	}
 
 	var outcomes []agent.ToolResult
+	toolID := tool
+	if data.AgentIndexedEvidence {
+		toolID = tools.WebSearchWithSnippets
+	}
 	a, err := agent.NewAgent(agent.NewAgentInput{
 		Context: ctx, SystemPrompt: system.String(), UserPrompt: user.String(),
-		Model: "deepseek/deepseek-v4-flash", MaxRounds: rounds, ToolChoice: string(tool),
+		Model: companyResearchModel, MaxRounds: rounds, ToolChoice: string(tool),
 		FinalRoundWithoutTools: data.FinalizeWebResearch,
-		Tools:                  []agent.ToolItem{{ID: tool}}, ResponseSchema: schema,
+		Tools:                  []agent.ToolItem{{ID: toolID}}, ResponseSchema: schema,
 		IdUser: input.IdUser, IdJobApplication: input.IdJobApplication,
 		OnToolResult: func(outcome agent.ToolResult) { outcomes = append(outcomes, outcome) },
 	})
@@ -104,8 +131,8 @@ func runAgent(ctx workflow.Context, input ResolveInput, data promptData, tool to
 	return response, outcomes, err
 }
 
-func searchSourceHosts(outcomes []agent.ToolResult) ([]string, error) {
-	var hosts []string
+func searchSources(outcomes []agent.ToolResult) ([]tools.WebSearchSource, error) {
+	var sources []tools.WebSearchSource
 	var completed bool
 	var searchError error
 	for _, outcome := range outcomes {
@@ -117,29 +144,33 @@ func searchSourceHosts(outcomes []agent.ToolResult) ([]string, error) {
 			continue
 		}
 
-		var result struct {
-			Sources []struct {
-				URL string `json:"url"`
-			} `json:"sources"`
-		}
+		var result tools.WebSearchResult
 		if err := json.Unmarshal([]byte(outcome.Content), &result); err != nil {
 			return nil, fmt.Errorf("decode web search sources: %w", err)
 		}
 		completed = true
-		for _, source := range result.Sources {
-			page, err := web.PublicHTTPSPageURL(source.URL)
-			if err == nil {
-				hosts = append(hosts, page.Hostname())
-			}
-		}
+		sources = append(sources, result.Sources...)
 	}
 	if completed {
-		return hosts, nil
+		return sources, nil
 	}
 	if searchError != nil {
 		return nil, fmt.Errorf("research company on web: %w", searchError)
 	}
 	return nil, fmt.Errorf("agent did not execute web research")
+}
+
+func scrapedSourceHosts(sources []tools.WebSearchSource) []string {
+	var hosts []string
+	for _, source := range sources {
+		if source.Excerpt == "" && source.ScrapedExcerpt == "" {
+			continue
+		}
+		if page, err := web.PublicHTTPSPageURL(source.URL); err == nil {
+			hosts = append(hosts, page.Hostname())
+		}
+	}
+	return hosts
 }
 
 var companyDomain = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?([.][a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
@@ -150,9 +181,8 @@ func validateCompany(company *sqldb.CompanyDetails, hosts []string) *sqldb.Compa
 	}
 	company.CompanyName = strings.TrimSpace(company.CompanyName)
 	company.Description = strings.TrimSpace(company.Description)
-	company.Domain = strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(company.Domain)), "."), "www.")
-	if company.CompanyName == "" || company.Description == "" || len(company.Domain) > 253 ||
-		!companyDomain.MatchString(company.Domain) || net.ParseIP(company.Domain) != nil {
+	company.Domain = companyHostname(company.Domain)
+	if !hasCompanyDetails(company) {
 		return nil
 	}
 
@@ -164,8 +194,17 @@ func validateCompany(company *sqldb.CompanyDetails, hosts []string) *sqldb.Compa
 	return nil
 }
 
-func resultSchema() map[string]any {
-	return map[string]any{
+func companyHostname(host string) string {
+	return strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), "."), "www.")
+}
+
+func hasCompanyDetails(company *sqldb.CompanyDetails) bool {
+	return company != nil && company.CompanyName != "" && company.Description != "" &&
+		len(company.Domain) <= 253 && companyDomain.MatchString(company.Domain) && net.ParseIP(company.Domain) == nil
+}
+
+func resultSchema(withIndexedEvidence bool) map[string]any {
+	schema := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"researched": map[string]string{"type": "boolean"},
@@ -184,4 +223,20 @@ func resultSchema() map[string]any {
 		},
 		"required": []string{"researched", "researchResults"}, "additionalProperties": false,
 	}
+	if withIndexedEvidence {
+		properties := schema["properties"].(map[string]any)
+		properties["indexedEvidence"] = map[string]any{"anyOf": []map[string]any{
+			{
+				"type": "object",
+				"properties": map[string]any{
+					"officialUrl":    map[string]string{"type": "string"},
+					"independentUrl": map[string]string{"type": "string"},
+				},
+				"required": []string{"officialUrl", "independentUrl"}, "additionalProperties": false,
+			},
+			{"type": "null"},
+		}}
+		schema["required"] = []string{"researched", "researchResults", "indexedEvidence"}
+	}
+	return schema
 }

@@ -26,6 +26,12 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 	applicationID := uuid.MustParse("d1f2febc-f34a-4e28-949a-cb8091ab86dc")
 	lookupFailure := temporal.NewNonRetryableApplicationError("database unavailable", "TestDatabaseError", nil)
 	webFailure := temporal.NewNonRetryableApplicationError("search unavailable", "TestSearchError", nil)
+	blockedPage := temporal.NewNonRetryableApplicationError("scrape page: Forbidden", "TestForbidden", nil)
+	officialSnippet := web.SerperOrganicResult{Title: "About Acme", Link: "https://www.acme.com/about", Snippet: "Acme makes widgets."}
+	independentSnippet := web.SerperOrganicResult{Title: "Acme investor profile", Link: "https://investor.example.org/acme", Snippet: "We invest in Acme, a widget maker at acme.com."}
+	indexedEvidence := &IndexedEvidence{OfficialURL: officialSnippet.Link, IndependentURL: independentSnippet.Link}
+	subdomain := web.SerperOrganicResult{Title: "Acme Support", Link: "https://support.acme.com/about", Snippet: "Acme makes widgets."}
+	redirect := web.SerperOrganicResult{Title: "Acme profile", Link: "https://www.google.com/goto?url=opaque", Snippet: "Acme makes widgets."}
 
 	tests := []struct {
 		name         string
@@ -35,6 +41,10 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 		webErr       error
 		webSource    string
 		useAllRounds bool
+		blocked      bool
+		indexed      []web.SerperOrganicResult
+		followUp     []web.SerperOrganicResult
+		evidence     *IndexedEvidence
 		wantWeb      bool
 		wantSave     bool
 	}{
@@ -44,6 +54,12 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 		{name: "final round completes research", webSource: "https://acme.com/about", useAllRounds: true, wantWeb: true, wantSave: true},
 		{name: "ambiguous matches", matches: []sqldb.CompanyMatch{cached, {ID: 43}}, webSource: "https://acme.com/about", wantWeb: true, wantSave: true},
 		{name: "unverified domain", webSource: "https://directory.example.org/acme", useAllRounds: true, wantWeb: true},
+		{name: "blocked domain verified in one search", blocked: true, indexed: []web.SerperOrganicResult{officialSnippet, independentSnippet}, evidence: indexedEvidence, wantWeb: true, wantSave: true},
+		{name: "agent searches official domain when needed", blocked: true, indexed: []web.SerperOrganicResult{independentSnippet}, followUp: []web.SerperOrganicResult{officialSnippet}, evidence: indexedEvidence, wantWeb: true, wantSave: true},
+		{name: "fabricated official citation", blocked: true, indexed: []web.SerperOrganicResult{independentSnippet}, evidence: indexedEvidence, wantWeb: true},
+		{name: "missing independent citation", blocked: true, indexed: []web.SerperOrganicResult{officialSnippet}, wantWeb: true},
+		{name: "company subdomain cannot corroborate the index", blocked: true, indexed: []web.SerperOrganicResult{officialSnippet, subdomain}, evidence: &IndexedEvidence{OfficialURL: officialSnippet.Link, IndependentURL: subdomain.Link}, wantWeb: true},
+		{name: "search redirect cannot corroborate the index", blocked: true, indexed: []web.SerperOrganicResult{officialSnippet, redirect}, evidence: &IndexedEvidence{OfficialURL: officialSnippet.Link, IndependentURL: redirect.Link}, wantWeb: true},
 		{name: "database failure", lookupErr: lookupFailure},
 		{name: "web failure", webErr: webFailure, wantWeb: true},
 	}
@@ -65,6 +81,10 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 				return sqldb.JobApplication{IdJobApplication: 14, IdExternal: applicationID, UserId: 7, CompanyName: posting, Url: "https://jobs.example.org/acme"}, nil
 			}, activity.RegisterOptions{Name: "GetJobApplication"})
 			env.RegisterActivityWithOptions(func(_ context.Context, req types.AIPIRequest) (types.AIPIResponse, error) {
+				if len(req.Tools) == 0 {
+					t.Error("unexpected separate evidence assessment")
+					return types.AIPIResponse{}, nil
+				}
 				switch req.Tools[0].Name {
 				case string(tools.SearchCompany):
 					if len(req.History) == 0 {
@@ -81,7 +101,10 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 						}
 						return webSearchResponse(), nil
 					}
-					if tc.useAllRounds && len(req.History) < 6 {
+					if len(tc.followUp) > 0 && len(req.History) == 2 {
+						return toolResponse(string(tools.WebSearch), `{"searchTerm":"site:acme.com about","query":"official company website"}`), nil
+					}
+					if tc.useAllRounds && len(req.History) < 2*(webResearchRounds-1) {
 						if req.ToolChoice != "auto" {
 							t.Errorf("follow-up tool choice = %q, want auto", req.ToolChoice)
 						}
@@ -91,7 +114,14 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 						t.Errorf("final request requires tool choice none and a response schema, got %q and %v", req.ToolChoice, req.ResponseSchema)
 						return webSearchResponse(), nil
 					}
-					return types.AIPIResponse{Content: `{"researched":false,"researchResults":{"companyName":"Acme","domain":"acme.com","description":"Makes widgets."}}`}, nil
+					if tc.blocked && tc.wantSave {
+						content := req.History[len(req.History)-1].Content
+						if !strings.Contains(content, `"indexedSnippet":"Acme makes widgets."`) || strings.Contains(content, "scrapedExcerpt") {
+							t.Errorf("expected the official snippet after a failed scrape, got %s", content)
+						}
+					}
+					payload, err := json.Marshal(Result{ResearchResults: &company, IndexedEvidence: tc.evidence})
+					return types.AIPIResponse{Content: string(payload)}, err
 				}
 			}, activity.RegisterOptions{Name: "CallLLM"})
 			env.RegisterActivityWithOptions(func(_ context.Context, input sqldb.SearchCompanyInput) ([]sqldb.CompanyMatch, error) {
@@ -100,14 +130,27 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 				}
 				return tc.matches, tc.lookupErr
 			}, activity.RegisterOptions{Name: "SearchCompany"})
-			env.RegisterActivityWithOptions(func(context.Context, web.WebSearchInput) (web.WebSearchOutput, error) {
+			env.RegisterActivityWithOptions(func(_ context.Context, input web.WebSearchInput) (web.WebSearchOutput, error) {
 				searchCount++
+				if strings.HasPrefix(input.Query, "site:acme.com ") {
+					return web.WebSearchOutput{Organic: tc.followUp}, nil
+				}
+				if tc.indexed != nil {
+					return web.WebSearchOutput{Organic: tc.indexed}, nil
+				}
 				return web.WebSearchOutput{Organic: []web.SerperOrganicResult{{Title: "About Acme", Link: tc.webSource}}}, tc.webErr
 			}, activity.RegisterOptions{Name: "WebSearch"})
+			env.RegisterActivityWithOptions(func(context.Context, web.WebSearchBatchInput) (web.WebSearchBatchOutput, error) {
+				t.Error("unexpected forced search batch")
+				return web.WebSearchBatchOutput{}, nil
+			}, activity.RegisterOptions{Name: "WebSearchBatch"})
 			env.RegisterActivityWithOptions(func(context.Context, types.JevRequest) (types.JevResponse, error) {
 				return types.JevResponse{}, temporal.NewNonRetryableApplicationError("use search ordering", "TestRanking", nil)
 			}, activity.RegisterOptions{Name: "CallDecisions"})
 			env.RegisterActivityWithOptions(func(context.Context, web.ScrapeWebPageInput) (web.ScrapeWebPageOutput, error) {
+				if tc.blocked {
+					return web.ScrapeWebPageOutput{}, blockedPage
+				}
 				return web.ScrapeWebPageOutput{Data: "Acme makes widgets."}, nil
 			}, activity.RegisterOptions{Name: "ScrapeWebPage"})
 			env.RegisterActivityWithOptions(func(_ context.Context, input sqldb.SaveResearchedCompanyInput) (sqldb.CompanyMatch, error) {
@@ -139,7 +182,10 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 				wantSearches = 1
 			}
 			if tc.useAllRounds {
-				wantSearches = 3
+				wantSearches = webResearchRounds - 1
+			}
+			if len(tc.followUp) > 0 {
+				wantSearches++
 			}
 			require.Equal(t, wantSearches, searchCount)
 			require.Equal(t, tc.wantWeb && tc.wantSave, saveCount == 1)
@@ -159,6 +205,11 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 				require.Equal(t, &company, result.ResearchResults)
 			} else {
 				require.Nil(t, result.ResearchResults)
+			}
+			if tc.blocked && tc.wantSave {
+				require.Equal(t, &IndexedEvidence{OfficialURL: officialSnippet.Link, IndependentURL: independentSnippet.Link}, result.IndexedEvidence)
+			} else {
+				require.Nil(t, result.IndexedEvidence)
 			}
 		})
 	}

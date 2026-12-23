@@ -3,6 +3,7 @@ package tools
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"unicode"
@@ -24,15 +25,25 @@ type searchCandidate struct {
 	Snippet string `json:"snippet"`
 }
 
-type searchExcerpt struct {
-	Title   string `json:"title"`
-	URL     string `json:"url"`
-	Excerpt string `json:"excerpt"`
+type WebSearchSource struct {
+	Title          string `json:"title"`
+	URL            string `json:"url"`
+	Excerpt        string `json:"excerpt,omitempty"`
+	ScrapedExcerpt string `json:"scrapedExcerpt,omitempty"`
+	IndexedSnippet string `json:"indexedSnippet,omitempty"`
 }
 
-func webSearchDefinition() types.ToolDefinition {
+type WebSearchResult struct {
+	Sources []WebSearchSource `json:"sources"`
+}
+
+func webSearchDefinition(withSnippets bool) types.ToolDefinition {
+	description := "Search the web for external facts and return page excerpts with source URLs."
+	if withSnippets {
+		description = "Search the web and return source URLs with indexed snippets and scraped excerpts when available."
+	}
 	return types.ToolDefinition{
-		Name: string(WebSearch), Description: "Search the web for external facts and return page excerpts with source URLs.",
+		Name: string(WebSearch), Description: description,
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -45,6 +56,14 @@ func webSearchDefinition() types.ToolDefinition {
 }
 
 func runWebSearch(ctx workflow.Context, input Input) (string, error) {
+	return searchWeb(ctx, input, false)
+}
+
+func runWebSearchWithSnippets(ctx workflow.Context, input Input) (string, error) {
+	return searchWeb(ctx, input, true)
+}
+
+func searchWeb(ctx workflow.Context, input Input, withSnippets bool) (string, error) {
 	var args struct {
 		SearchTerm string `json:"searchTerm"`
 		Query      string `json:"query"`
@@ -62,7 +81,7 @@ func runWebSearch(ctx workflow.Context, input Input) (string, error) {
 		workflow.GetLogger(ctx).Warn("WebSearch activity failed", "error", err)
 		return "", fmt.Errorf("web search unavailable")
 	}
-	candidates := cleanCandidates(search.Organic)
+	candidates := cleanCandidates(search.Organic, withSnippets)
 	if len(candidates) > 0 {
 		if ranked, err := rankCandidates(ctx, input, args.Query, candidates); err == nil {
 			candidates = ranked
@@ -71,19 +90,20 @@ func runWebSearch(ctx workflow.Context, input Input) (string, error) {
 		}
 	}
 	pages := scrapeCandidates(ctx, input, args.Query, candidates[:min(len(candidates), maxSearchPages)])
-	result, err := json.Marshal(struct {
-		Sources []searchExcerpt `json:"sources"`
-	}{Sources: pages})
+	if withSnippets {
+		pages = addIndexedSnippets(candidates, pages)
+	}
+	result, err := json.Marshal(WebSearchResult{Sources: pages})
 	return string(result), err
 }
 
-func cleanCandidates(results []web.SerperOrganicResult) []searchCandidate {
+func cleanCandidates(results []web.SerperOrganicResult, withSnippets bool) []searchCandidate {
 	candidates := make([]searchCandidate, 0, min(len(results), maxSearchCandidates))
 	seen := make(map[string]bool)
 	for i, result := range results {
 		target, err := web.PublicHTTPSPageURL(result.Link)
 		title := strings.TrimSpace(result.Title)
-		if err != nil || title == "" || seen[target.String()] {
+		if err != nil || title == "" || seen[target.String()] || withSnippets && IsSearchRedirect(target) {
 			continue
 		}
 		link := target.String()
@@ -96,6 +116,29 @@ func cleanCandidates(results []web.SerperOrganicResult) []searchCandidate {
 		}
 	}
 	return candidates
+}
+
+func IsSearchRedirect(page *url.URL) bool {
+	return strings.TrimPrefix(page.Hostname(), "www.") == "google.com" &&
+		(page.Path == "/goto" || page.Path == "/url")
+}
+
+func addIndexedSnippets(candidates []searchCandidate, pages []WebSearchSource) []WebSearchSource {
+	excerpts := make(map[string]string, len(pages))
+	for _, page := range pages {
+		excerpts[page.URL] = page.Excerpt
+	}
+	sources := make([]WebSearchSource, 0, len(candidates))
+	for _, candidate := range candidates {
+		excerpt := excerpts[candidate.URL]
+		if candidate.Snippet != "" || excerpt != "" {
+			sources = append(sources, WebSearchSource{
+				Title: candidate.Title, URL: candidate.URL,
+				ScrapedExcerpt: excerpt, IndexedSnippet: candidate.Snippet,
+			})
+		}
+	}
+	return sources
 }
 
 func rankCandidates(ctx workflow.Context, input Input, query string, candidates []searchCandidate) ([]searchCandidate, error) {
@@ -137,14 +180,14 @@ func rankCandidates(ctx workflow.Context, input Input, query string, candidates 
 	return ranked, nil
 }
 
-func scrapeCandidates(ctx workflow.Context, input Input, query string, candidates []searchCandidate) []searchExcerpt {
+func scrapeCandidates(ctx workflow.Context, input Input, query string, candidates []searchCandidate) []WebSearchSource {
 	pending := make([]workflow.Future, len(candidates))
 	for i, candidate := range candidates {
 		pending[i] = workflow.ExecuteActivity(ctx, "ScrapeWebPage", web.ScrapeWebPageInput{
 			Url: candidate.URL, IdUser: input.IdUser, IdJobApplication: input.IdJobApplication, Advanced: false,
 		})
 	}
-	sources := make([]searchExcerpt, 0, len(candidates))
+	sources := make([]WebSearchSource, 0, len(candidates))
 	for i, scrape := range pending {
 		var page web.ScrapeWebPageOutput
 		if err := scrape.Get(ctx, &page); err != nil {
@@ -153,7 +196,7 @@ func scrapeCandidates(ctx workflow.Context, input Input, query string, candidate
 		}
 		if content := strings.TrimSpace(page.Data); content != "" {
 			candidate := candidates[i]
-			sources = append(sources, searchExcerpt{Title: candidate.Title, URL: candidate.URL, Excerpt: relevantPassage(content, query)})
+			sources = append(sources, WebSearchSource{Title: candidate.Title, URL: candidate.URL, Excerpt: relevantPassage(content, query)})
 		}
 	}
 	return sources
