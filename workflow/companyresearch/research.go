@@ -23,11 +23,14 @@ var promptFiles embed.FS
 
 var prompts = template.Must(template.ParseFS(promptFiles, "prompts/*.go.tmpl"))
 
+const finalizeWebResearchVersion = "finalize-company-web-research"
+
 type promptData struct {
-	Lookup         bool
-	CompanyName    string
-	URL            string
-	JobDescription string
+	Lookup              bool
+	FinalizeWebResearch bool
+	CompanyName         string
+	URL                 string
+	JobDescription      string
 }
 
 func lookupCompany(ctx workflow.Context, input ResolveInput, data promptData) (tools.SearchCompanyResult, error) {
@@ -56,7 +59,9 @@ func lookupCompany(ctx workflow.Context, input ResolveInput, data promptData) (t
 }
 
 func researchOnWeb(ctx workflow.Context, input ResolveInput, data promptData) (Result, error) {
-	response, outcomes, err := runAgent(ctx, input, data, tools.WebSearch, resultSchema(), 4)
+	// Histories already in web research retain the original prompt and round behavior.
+	data.FinalizeWebResearch = workflow.GetVersion(ctx, finalizeWebResearchVersion, workflow.DefaultVersion, 1) == 1
+	response, outcomes, err := runAgent(ctx, input, data, tools.WebSearch, resultSchema(), 5)
 	if err != nil {
 		return Result{}, err
 	}
@@ -87,7 +92,8 @@ func runAgent(ctx workflow.Context, input ResolveInput, data promptData, tool to
 	a, err := agent.NewAgent(agent.NewAgentInput{
 		Context: ctx, SystemPrompt: system.String(), UserPrompt: user.String(),
 		Model: "deepseek/deepseek-v4-flash", MaxRounds: rounds, ToolChoice: string(tool),
-		Tools: []agent.ToolItem{{ID: tool}}, ResponseSchema: schema,
+		FinalRoundWithoutTools: data.FinalizeWebResearch,
+		Tools:                  []agent.ToolItem{{ID: tool}}, ResponseSchema: schema,
 		IdUser: input.IdUser, IdJobApplication: input.IdJobApplication,
 		OnToolResult: func(outcome agent.ToolResult) { outcomes = append(outcomes, outcome) },
 	})

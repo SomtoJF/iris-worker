@@ -10,17 +10,18 @@ import (
 )
 
 type NewAgentInput struct {
-	Context          workflow.Context
-	SystemPrompt     string
-	UserPrompt       string
-	Model            string
-	ToolChoice       string
-	MaxRounds        int
-	Tools            []ToolItem
-	ResponseSchema   map[string]any
-	OnToolResult     func(ToolResult)
-	IdUser           uint
-	IdJobApplication *uint
+	Context                workflow.Context
+	SystemPrompt           string
+	UserPrompt             string
+	Model                  string
+	ToolChoice             string
+	MaxRounds              int
+	FinalRoundWithoutTools bool
+	Tools                  []ToolItem
+	ResponseSchema         map[string]any
+	OnToolResult           func(ToolResult)
+	IdUser                 uint
+	IdJobApplication       *uint
 }
 
 type ToolResult struct {
@@ -99,6 +100,9 @@ func (a *Agent) Run() (types.AIPIResponse, error) {
 	}
 
 	for round := 0; round < a.input.MaxRounds; round++ {
+		if a.input.FinalRoundWithoutTools && round+1 == a.input.MaxRounds {
+			req.ToolChoice = "none"
+		}
 		var response types.AIPIResponse
 		if err := workflow.ExecuteActivity(ctx, "CallLLM", req).Get(ctx, &response); err != nil {
 			return types.AIPIResponse{}, fmt.Errorf("agent model round %d: %w", round+1, err)

@@ -28,20 +28,22 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 	webFailure := temporal.NewNonRetryableApplicationError("search unavailable", "TestSearchError", nil)
 
 	tests := []struct {
-		name      string
-		posting   string
-		matches   []sqldb.CompanyMatch
-		lookupErr error
-		webErr    error
-		webSource string
-		wantWeb   bool
-		wantSave  bool
+		name         string
+		posting      string
+		matches      []sqldb.CompanyMatch
+		lookupErr    error
+		webErr       error
+		webSource    string
+		useAllRounds bool
+		wantWeb      bool
+		wantSave     bool
 	}{
 		{name: "fresh canonical match", matches: []sqldb.CompanyMatch{cached}, wantSave: true},
 		{name: "fresh alias match", posting: "Acme Widgets", matches: []sqldb.CompanyMatch{cached}, wantSave: true},
 		{name: "no fresh match", webSource: "https://acme.com/about", wantWeb: true, wantSave: true},
+		{name: "final round completes research", webSource: "https://acme.com/about", useAllRounds: true, wantWeb: true, wantSave: true},
 		{name: "ambiguous matches", matches: []sqldb.CompanyMatch{cached, {ID: 43}}, webSource: "https://acme.com/about", wantWeb: true, wantSave: true},
-		{name: "unverified domain", webSource: "https://directory.example.org/acme", wantWeb: true},
+		{name: "unverified domain", webSource: "https://directory.example.org/acme", useAllRounds: true, wantWeb: true},
 		{name: "database failure", lookupErr: lookupFailure},
 		{name: "web failure", webErr: webFailure, wantWeb: true},
 	}
@@ -74,7 +76,20 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 						if !strings.Contains(req.UserMessage, "Acme makes widgets") {
 							t.Error("web prompt missing job description")
 						}
-						return toolResponse(req.Tools[0].Name, `{"searchTerm":"Acme widget company","query":"official company website"}`), nil
+						if req.ToolChoice != string(tools.WebSearch) {
+							t.Errorf("initial tool choice = %q, want WebSearch", req.ToolChoice)
+						}
+						return webSearchResponse(), nil
+					}
+					if tc.useAllRounds && len(req.History) < 6 {
+						if req.ToolChoice != "auto" {
+							t.Errorf("follow-up tool choice = %q, want auto", req.ToolChoice)
+						}
+						return webSearchResponse(), nil
+					}
+					if tc.useAllRounds && (req.ToolChoice != "none" || req.ResponseSchema == nil) {
+						t.Errorf("final request requires tool choice none and a response schema, got %q and %v", req.ToolChoice, req.ResponseSchema)
+						return webSearchResponse(), nil
 					}
 					return types.AIPIResponse{Content: `{"researched":false,"researchResults":{"companyName":"Acme","domain":"acme.com","description":"Makes widgets."}}`}, nil
 				}
@@ -119,7 +134,14 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 			}, activity.RegisterOptions{Name: "PublishRedisEvent"})
 
 			env.ExecuteWorkflow(CompanyResearchWorkflow, Input{IdJobApplication: 14, JobDescription: "Acme makes widgets"})
-			require.Equal(t, tc.wantWeb, searchCount == 1)
+			wantSearches := 0
+			if tc.wantWeb {
+				wantSearches = 1
+			}
+			if tc.useAllRounds {
+				wantSearches = 3
+			}
+			require.Equal(t, wantSearches, searchCount)
 			require.Equal(t, tc.wantWeb && tc.wantSave, saveCount == 1)
 			require.Equal(t, tc.wantSave, linkCount == 1)
 			if tc.lookupErr != nil || tc.webErr != nil {
@@ -140,6 +162,10 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func webSearchResponse() types.AIPIResponse {
+	return toolResponse(string(tools.WebSearch), `{"searchTerm":"Acme widget company","query":"official company website"}`)
 }
 
 func toolResponse(name, arguments string) types.AIPIResponse {
