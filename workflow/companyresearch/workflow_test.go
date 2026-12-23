@@ -34,25 +34,28 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 	redirect := web.SerperOrganicResult{Title: "Acme profile", Link: "https://www.google.com/goto?url=opaque", Snippet: "Acme makes widgets."}
 
 	tests := []struct {
-		name         string
-		posting      string
-		matches      []sqldb.CompanyMatch
-		lookupErr    error
-		webErr       error
-		webSource    string
-		useAllRounds bool
-		blocked      bool
-		indexed      []web.SerperOrganicResult
-		followUp     []web.SerperOrganicResult
-		evidence     *IndexedEvidence
-		wantWeb      bool
-		wantSave     bool
+		name           string
+		posting        string
+		matches        []sqldb.CompanyMatch
+		variantMatches map[string][]sqldb.CompanyMatch
+		lookupErr      error
+		webErr         error
+		webSource      string
+		useAllRounds   bool
+		blocked        bool
+		indexed        []web.SerperOrganicResult
+		followUp       []web.SerperOrganicResult
+		evidence       *IndexedEvidence
+		wantWeb        bool
+		wantSave       bool
 	}{
 		{name: "fresh canonical match", matches: []sqldb.CompanyMatch{cached}, wantSave: true},
 		{name: "fresh alias match", posting: "Acme Widgets", matches: []sqldb.CompanyMatch{cached}, wantSave: true},
 		{name: "no fresh match", webSource: "https://acme.com/about", wantWeb: true, wantSave: true},
 		{name: "final round completes research", webSource: "https://acme.com/about", useAllRounds: true, wantWeb: true, wantSave: true},
-		{name: "ambiguous matches", matches: []sqldb.CompanyMatch{cached, {ID: 43}}, webSource: "https://acme.com/about", wantWeb: true, wantSave: true},
+		{name: "conflicting variant matches", variantMatches: map[string][]sqldb.CompanyMatch{
+			"Acme Widgets": {cached}, "Acme Inc.": {{ID: 43}},
+		}, webSource: "https://acme.com/about", wantWeb: true, wantSave: true},
 		{name: "unverified domain", webSource: "https://directory.example.org/acme", useAllRounds: true, wantWeb: true},
 		{name: "blocked domain verified in one search", blocked: true, indexed: []web.SerperOrganicResult{officialSnippet, independentSnippet}, evidence: indexedEvidence, wantWeb: true, wantSave: true},
 		{name: "agent searches official domain when needed", blocked: true, indexed: []web.SerperOrganicResult{independentSnippet}, followUp: []web.SerperOrganicResult{officialSnippet}, evidence: indexedEvidence, wantWeb: true, wantSave: true},
@@ -69,66 +72,69 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 			var suite testsuite.WorkflowTestSuite
 			env := suite.NewTestWorkflowEnvironment()
 			env.SetStartTime(now)
-			var searchCount, saveCount, linkCount, eventCount int
+			var modelCalls, variantCalls, searchCount, saveCount, linkCount, eventCount int
 			posting := tc.posting
 			if posting == "" {
 				posting = company.CompanyName
 			}
-			searchArgs, err := json.Marshal(tools.SearchCompanyArguments{CompanyName: posting})
-			require.NoError(t, err)
-
 			env.RegisterActivityWithOptions(func(context.Context, sqldb.GetJobApplicationInput) (sqldb.JobApplication, error) {
 				return sqldb.JobApplication{IdJobApplication: 14, IdExternal: applicationID, UserId: 7, CompanyName: posting, Url: "https://jobs.example.org/acme"}, nil
 			}, activity.RegisterOptions{Name: "GetJobApplication"})
 			env.RegisterActivityWithOptions(func(_ context.Context, req types.AIPIRequest) (types.AIPIResponse, error) {
+				modelCalls++
 				if len(req.Tools) == 0 {
-					t.Error("unexpected separate evidence assessment")
-					return types.AIPIResponse{}, nil
+					variantCalls++
+					if !strings.Contains(req.SystemMessage, "same employer") {
+						t.Error("unexpected model call without tools")
+					}
+					if tc.variantMatches != nil {
+						return types.AIPIResponse{Content: `{"names":["Acme Widgets","Acme Inc."]}`}, nil
+					}
+					return types.AIPIResponse{Content: `{"names":[]}`}, nil
 				}
-				switch req.Tools[0].Name {
-				case string(tools.SearchCompany):
-					if len(req.History) == 0 {
-						return toolResponse(req.Tools[0].Name, string(searchArgs)), nil
+				if len(req.History) == 0 {
+					if !strings.Contains(req.UserMessage, "Acme makes widgets") {
+						t.Error("web prompt missing job description")
 					}
-					return types.AIPIResponse{Content: "Done"}, nil
-				default:
-					if len(req.History) == 0 {
-						if !strings.Contains(req.UserMessage, "Acme makes widgets") {
-							t.Error("web prompt missing job description")
-						}
-						if req.ToolChoice != string(tools.WebSearch) {
-							t.Errorf("initial tool choice = %q, want WebSearch", req.ToolChoice)
-						}
-						return webSearchResponse(), nil
+					if req.ToolChoice != string(tools.WebSearch) {
+						t.Errorf("initial tool choice = %q, want WebSearch", req.ToolChoice)
 					}
-					if len(tc.followUp) > 0 && len(req.History) == 2 {
-						return toolResponse(string(tools.WebSearch), `{"searchTerm":"site:acme.com about","query":"official company website"}`), nil
-					}
-					if tc.useAllRounds && len(req.History) < 2*(webResearchRounds-1) {
-						if req.ToolChoice != "auto" {
-							t.Errorf("follow-up tool choice = %q, want auto", req.ToolChoice)
-						}
-						return webSearchResponse(), nil
-					}
-					if tc.useAllRounds && (req.ToolChoice != "none" || req.ResponseSchema == nil) {
-						t.Errorf("final request requires tool choice none and a response schema, got %q and %v", req.ToolChoice, req.ResponseSchema)
-						return webSearchResponse(), nil
-					}
-					if tc.blocked && tc.wantSave {
-						content := req.History[len(req.History)-1].Content
-						if !strings.Contains(content, `"indexedSnippet":"Acme makes widgets."`) || strings.Contains(content, "scrapedExcerpt") {
-							t.Errorf("expected the official snippet after a failed scrape, got %s", content)
-						}
-					}
-					payload, err := json.Marshal(Result{ResearchResults: &company, IndexedEvidence: tc.evidence})
-					return types.AIPIResponse{Content: string(payload)}, err
+					return webSearchResponse(), nil
 				}
+				if len(tc.followUp) > 0 && len(req.History) == 2 {
+					return toolResponse(string(tools.WebSearch), `{"searchTerm":"site:acme.com about","query":"official company website"}`), nil
+				}
+				if tc.useAllRounds && len(req.History) < 2*(webResearchRounds-1) {
+					if req.ToolChoice != "auto" {
+						t.Errorf("follow-up tool choice = %q, want auto", req.ToolChoice)
+					}
+					return webSearchResponse(), nil
+				}
+				if tc.useAllRounds && (req.ToolChoice != "none" || req.ResponseSchema == nil) {
+					t.Errorf("final request requires tool choice none and a response schema, got %q and %v", req.ToolChoice, req.ResponseSchema)
+					return webSearchResponse(), nil
+				}
+				if tc.blocked && tc.wantSave {
+					content := req.History[len(req.History)-1].Content
+					if !strings.Contains(content, `"indexedSnippet":"Acme makes widgets."`) || strings.Contains(content, "scrapedExcerpt") {
+						t.Errorf("expected the official snippet after a failed scrape, got %s", content)
+					}
+				}
+				payload, err := json.Marshal(Result{ResearchResults: &company, IndexedEvidence: tc.evidence})
+				return types.AIPIResponse{Content: string(payload)}, err
 			}, activity.RegisterOptions{Name: "CallLLM"})
 			env.RegisterActivityWithOptions(func(_ context.Context, input sqldb.SearchCompanyInput) ([]sqldb.CompanyMatch, error) {
-				if input.CompanyName != posting || !input.ExpiresAfter.Equal(now) {
+				if !input.ExpiresAfter.Equal(now) {
 					t.Errorf("unexpected search input: %+v", input)
 				}
-				return tc.matches, tc.lookupErr
+				if input.CompanyName == posting {
+					return tc.matches, tc.lookupErr
+				}
+				matches, ok := tc.variantMatches[input.CompanyName]
+				if !ok {
+					t.Errorf("unexpected variant lookup: %q", input.CompanyName)
+				}
+				return matches, nil
 			}, activity.RegisterOptions{Name: "SearchCompany"})
 			env.RegisterActivityWithOptions(func(_ context.Context, input web.WebSearchInput) (web.WebSearchOutput, error) {
 				searchCount++
@@ -177,6 +183,11 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 			}, activity.RegisterOptions{Name: "PublishRedisEvent"})
 
 			env.ExecuteWorkflow(CompanyResearchWorkflow, Input{IdJobApplication: 14, JobDescription: "Acme makes widgets"})
+			if tc.wantWeb {
+				require.Equal(t, 1, variantCalls)
+			} else {
+				require.Zero(t, modelCalls)
+			}
 			wantSearches := 0
 			if tc.wantWeb {
 				wantSearches = 1
@@ -213,6 +224,50 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResolveCompanyParallelVariants(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	company := sqldb.CompanyMatch{ID: 14, CompanyDetails: sqldb.CompanyDetails{
+		CompanyName: "Amazon Web Services (AWS)", Domain: "aws.amazon.com", Description: "Provides cloud infrastructure.",
+	}}
+	otherLookupStarted := make(chan struct{})
+	modelCalls := 0
+	env.RegisterActivityWithOptions(func(_ context.Context, req types.AIPIRequest) (types.AIPIResponse, error) {
+		modelCalls++
+		if len(req.Tools) != 0 || req.ResponseSchema == nil {
+			t.Error("expected a structured name proposal without tools")
+		}
+		return types.AIPIResponse{Content: `{"names":[" AWS ","Amazon Web Services"," amazon web services ","Amazon Web Services (AWS)"]}`}, nil
+	}, activity.RegisterOptions{Name: "CallLLM"})
+	env.RegisterActivityWithOptions(func(ctx context.Context, input sqldb.SearchCompanyInput) ([]sqldb.CompanyMatch, error) {
+		switch input.CompanyName {
+		case "AWS":
+			return nil, nil
+		case "Amazon Web Services":
+			select {
+			case <-otherLookupStarted:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(5 * time.Second):
+				return nil, temporal.NewNonRetryableApplicationError("variant lookups did not run concurrently", "TestSequentialLookup", nil)
+			}
+		case "Amazon Web Services (AWS)":
+			close(otherLookupStarted)
+		default:
+			t.Errorf("unexpected company lookup: %q", input.CompanyName)
+			return nil, nil
+		}
+		return []sqldb.CompanyMatch{company}, nil
+	}, activity.RegisterOptions{Name: "SearchCompany"})
+
+	env.ExecuteWorkflow(ResolveCompanyWorkflow, ResolveInput{CompanyName: "AWS", JobDescription: "Cloud infrastructure."})
+	require.NoError(t, env.GetWorkflowError())
+	require.Equal(t, 1, modelCalls)
+	var result Result
+	require.NoError(t, env.GetWorkflowResult(&result))
+	require.Equal(t, Result{CompanyID: company.ID, ResearchResults: &company.CompanyDetails}, result)
 }
 
 func webSearchResponse() types.AIPIResponse {

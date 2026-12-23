@@ -40,7 +40,7 @@ type promptData struct {
 	JobDescription       string
 }
 
-func lookupCompany(ctx workflow.Context, input ResolveInput, data promptData) (tools.SearchCompanyResult, error) {
+func lookupCompanyLegacy(ctx workflow.Context, input ResolveInput, data promptData) (tools.SearchCompanyResult, error) {
 	data.Lookup = true
 	_, outcomes, err := runAgent(ctx, input, data, tools.SearchCompany, nil, 2)
 	if err != nil {
