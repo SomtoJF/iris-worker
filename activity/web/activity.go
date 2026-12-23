@@ -32,7 +32,8 @@ type ScrapeWebPageInput struct {
 }
 
 type ScrapeWebPageOutput struct {
-	Data string `json:"data"`
+	Data     string `json:"data"`
+	FinalURL string `json:"final_url,omitempty"`
 }
 
 func (a *Activity) ScrapeWebPage(ctx context.Context, input ScrapeWebPageInput) (ScrapeWebPageOutput, error) {

@@ -108,3 +108,28 @@ func urlKey(raw string) string {
 	path := strings.TrimRight(u.Path, "/")
 	return host + path
 }
+
+// matchesJobDate rejects known posting dates outside the selected window.
+func matchesJobDate(date, after, cutoff string, now time.Time) bool {
+	if date == "" {
+		return true
+	}
+	today := now.UTC().Truncate(24 * time.Hour)
+	if date > today.Format(time.DateOnly) || (after != "" && date <= after) {
+		return false
+	}
+	var earliest time.Time
+	switch strings.ToLower(strings.TrimSpace(cutoff)) {
+	case "1d", "d", "day", "qdr:d":
+		earliest = today.AddDate(0, 0, -1)
+	case "7d", "w", "week", "qdr:w":
+		earliest = today.AddDate(0, 0, -7)
+	case "30d", "m", "month", "qdr:m":
+		earliest = today.AddDate(0, 0, -30)
+	case "y", "year", "qdr:y":
+		earliest = today.AddDate(-1, 0, 0)
+	default:
+		return true
+	}
+	return date >= earliest.Format(time.DateOnly)
+}

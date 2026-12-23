@@ -94,7 +94,7 @@ func isConcreteJobPostingURL(raw string) bool {
 
 	var normalized string
 	switch host {
-	case jobSourceGreenhouse:
+	case jobSourceGreenhouse, jobSourceGreenhouseEU:
 		normalized, ok = normalizeGreenhouseJobURL(raw)
 	case jobSourceLever:
 		normalized, _, ok = normalizeLeverJobURL(raw)

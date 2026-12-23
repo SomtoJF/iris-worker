@@ -8,12 +8,13 @@ import (
 )
 
 const (
-	jobSourceGreenhouse  = "job-boards.greenhouse.io"
-	jobSourceLever       = "jobs.lever.co"
-	jobSourceWellfound   = "wellfound.com"
-	jobSourceWorkable    = "apply.workable.com"
-	jobSourceAshby       = "jobs.ashbyhq.com"
-	jobSourceRemotefront = "remotefront.com"
+	jobSourceGreenhouse   = "job-boards.greenhouse.io"
+	jobSourceGreenhouseEU = "job-boards.eu.greenhouse.io"
+	jobSourceLever        = "jobs.lever.co"
+	jobSourceWellfound    = "wellfound.com"
+	jobSourceWorkable     = "apply.workable.com"
+	jobSourceAshby        = "jobs.ashbyhq.com"
+	jobSourceRemotefront  = "remotefront.com"
 )
 
 // leverAggregatorSlugs are Lever "company" accounts that syndicate many employers'
@@ -110,7 +111,7 @@ func cleanRemotefrontResults(items []web.SerperOrganicResult) []web.SerperOrgani
 
 func cleanResultsForJobSource(jobSource string, items []web.SerperOrganicResult) []web.SerperOrganicResult {
 	switch jobSource {
-	case jobSourceGreenhouse:
+	case jobSourceGreenhouse, jobSourceGreenhouseEU:
 		return cleanGreenhouseResults(items)
 	case jobSourceLever:
 		return cleanLeverResults(items)
@@ -248,7 +249,7 @@ func normalizeWellfoundJobURL(raw string) (string, bool) {
 
 func normalizeGreenhouseJobURL(raw string) (string, bool) {
 	u, host, ok := parseJobURLHost(raw)
-	if !ok || host != jobSourceGreenhouse {
+	if !ok || (host != jobSourceGreenhouse && host != jobSourceGreenhouseEU) {
 		return "", false
 	}
 
@@ -263,7 +264,7 @@ func normalizeGreenhouseJobURL(raw string) (string, bool) {
 		return "", false
 	}
 
-	return canonicalizeHTTPS(jobSourceGreenhouse, segs), true
+	return canonicalizeHTTPS(host, segs), true
 }
 
 // normalizeWorkableJobURL keeps https://apply.workable.com/<company>/j/<job_id>.

@@ -17,8 +17,11 @@ type NewAgentInput struct {
 	ToolChoice             string
 	MaxRounds              int
 	FinalRoundWithoutTools bool
+	OneToolPerRound        bool
 	Tools                  []ToolItem
 	ResponseSchema         map[string]any
+	FinalResponseSchema    map[string]any
+	ValidFinalResponse     func(string) bool
 	OnToolResult           func(ToolResult)
 	IdUser                 uint
 	IdJobApplication       *uint
@@ -33,6 +36,7 @@ type ToolResult struct {
 
 type ToolItem struct {
 	ID      tools.ID
+	Tool    *tools.Tool
 	Context workflow.Context
 }
 
@@ -55,6 +59,9 @@ func NewAgent(input NewAgentInput) (*Agent, error) {
 	a := &Agent{input: input, tools: make(map[string]configuredTool, len(input.Tools))}
 	for _, item := range input.Tools {
 		tool, ok := tools.Lookup(item.ID)
+		if item.Tool != nil {
+			tool, ok = *item.Tool, true
+		}
 		if !ok {
 			return nil, fmt.Errorf("unknown agent tool %q", item.ID)
 		}
@@ -92,7 +99,7 @@ func (a *Agent) Run() (types.AIPIResponse, error) {
 		req.ResponseSchema = a.input.ResponseSchema
 	}
 	if len(req.Tools) > 0 {
-		parallel := true
+		parallel := !a.input.OneToolPerRound
 		req.ParallelToolCalls = &parallel
 		if req.ToolChoice == "" {
 			req.ToolChoice = "auto"
@@ -101,14 +108,21 @@ func (a *Agent) Run() (types.AIPIResponse, error) {
 
 	for round := 0; round < a.input.MaxRounds; round++ {
 		if a.input.FinalRoundWithoutTools && round+1 == a.input.MaxRounds {
-			req.ToolChoice = "none"
+			a.finalizeRequest(&req)
 		}
 		var response types.AIPIResponse
 		if err := workflow.ExecuteActivity(ctx, "CallLLM", req).Get(ctx, &response); err != nil {
 			return types.AIPIResponse{}, fmt.Errorf("agent model round %d: %w", round+1, err)
 		}
 		if len(response.ToolCalls) == 0 {
-			return response, nil
+			if a.input.ValidFinalResponse == nil || a.input.ValidFinalResponse(response.Content) {
+				return response, nil
+			}
+			if round+1 == a.input.MaxRounds {
+				return types.AIPIResponse{}, fmt.Errorf("agent final response did not match the required format")
+			}
+			a.finalizeRequest(&req)
+			continue
 		}
 		if req.ToolChoice == "none" {
 			return types.AIPIResponse{}, fmt.Errorf("model called tools with tool choice none")
@@ -126,12 +140,25 @@ func (a *Agent) Run() (types.AIPIResponse, error) {
 	return types.AIPIResponse{}, fmt.Errorf("agent exhausted %d model rounds before a final answer", a.input.MaxRounds)
 }
 
+func (a *Agent) finalizeRequest(req *types.AIPIRequest) {
+	req.ToolChoice = "none"
+	if a.input.FinalResponseSchema != nil {
+		req.ResponseSchema = a.input.FinalResponseSchema
+	}
+}
+
 func (a *Agent) runTools(calls []types.ToolCall) []types.ConversationMessage {
 	ctx := a.input.Context
 	results := make([]types.ConversationMessage, len(calls))
 	outcomes := make([]ToolResult, len(calls))
 	pending := workflow.NewWaitGroup(ctx)
 	for i, call := range calls {
+		if a.input.OneToolPerRound && i > 0 {
+			err := fmt.Errorf("only one tool call per round is allowed")
+			outcomes[i] = ToolResult{Name: call.Name, Arguments: call.Arguments, Err: err}
+			results[i] = types.ConversationMessage{Role: "tool", ToolCallID: call.ID, Content: err.Error()}
+			continue
+		}
 		configured := a.tools[call.Name]
 		toolCtx := configured.context
 		if toolCtx == nil {

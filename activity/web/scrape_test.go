@@ -49,6 +49,9 @@ func TestCollyCleanupAndSameHostRedirect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if page.FinalURL != "https://example.org/article" {
+		t.Errorf("final page URL = %q", page.FinalURL)
+	}
 	for _, want := range []string{"# Application details", "See the role.", "Office location", "| Country", "Lagos Victoria Island"} {
 		if !strings.Contains(page.Data, want) {
 			t.Errorf("missing %q in %q", want, page.Data)

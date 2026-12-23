@@ -221,10 +221,12 @@ func collectPage(ctx context.Context, transport http.RoundTripper, link string) 
 	collector.Async = false
 	collector.SetClient(client)
 	var content *goquery.Selection
+	var finalURL string
 	collector.OnHTML("body", func(element *colly.HTMLElement) {
 		contentType, _, _ := mime.ParseMediaType(element.Response.Headers.Get("Content-Type"))
 		if contentType == "text/html" || contentType == "application/xhtml+xml" {
 			content = mainPageContent(element.DOM)
+			finalURL = element.Request.URL.String()
 		}
 	})
 	if err := collector.Visit(target.String()); err != nil {
@@ -240,7 +242,7 @@ func collectPage(ctx context.Context, transport http.RoundTripper, link string) 
 	if cleaned == "" {
 		return ScrapeWebPageOutput{}, errors.New("no page text found")
 	}
-	return ScrapeWebPageOutput{Data: cleaned}, nil
+	return ScrapeWebPageOutput{Data: cleaned, FinalURL: finalURL}, nil
 }
 
 func pageMarkdown(content *goquery.Selection) string {

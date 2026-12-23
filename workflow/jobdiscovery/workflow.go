@@ -13,7 +13,19 @@ import (
 	"go.temporal.io/sdk/workflow"
 )
 
+var jobSources = []string{
+	jobSourceGreenhouse,
+	jobSourceGreenhouseEU,
+	jobSourceAshby,
+	jobSourceLever,
+	jobSourceWellfound,
+	jobSourceWorkable,
+	jobSourceRemotefront,
+}
+
 type JobDiscoveryWorkflowInput struct {
+	TrackStatus bool   `json:"track_status,omitempty"`
+	RunID       string `json:"run_id,omitempty"`
 	IdUser      uint   `json:"id_user"`
 	SearchQuery string `json:"search_query"`
 	Location    string `json:"location"`
@@ -21,15 +33,18 @@ type JobDiscoveryWorkflowInput struct {
 }
 
 type DiscoveredJob struct {
-	Title       string `json:"title"`
-	Url         string `json:"url"`
-	CompanyName string `json:"company_name"`
+	CompanyDomain      string `json:"company_domain,omitempty"`
+	LocationUnverified bool   `json:"location_unverified,omitempty"`
+	Title              string `json:"title"`
+	Url                string `json:"url"`
+	CompanyName        string `json:"company_name"`
 	// DatePosted is the date the job was posted in YYYY-MM-DD format
 	DatePosted string `json:"date_posted"`
 }
 
 type JobDiscoveryWorkflowOutput struct {
-	Jobs []DiscoveredJob `json:"jobs"`
+	RunID string          `json:"run_id,omitempty"`
+	Jobs  []DiscoveredJob `json:"jobs"`
 }
 
 type mergedSearchHit struct {
@@ -47,6 +62,13 @@ type extractedJob struct {
 }
 
 func JobDiscoveryWorkflow(ctx workflow.Context, input JobDiscoveryWorkflowInput) (JobDiscoveryWorkflowOutput, error) {
+	if input.RunID == "" {
+		return legacyJobDiscovery(ctx, input)
+	}
+	return discoverAndSaveJobs(ctx, input)
+}
+
+func legacyJobDiscovery(ctx workflow.Context, input JobDiscoveryWorkflowInput) (JobDiscoveryWorkflowOutput, error) {
 	logger := workflow.GetLogger(ctx)
 	logger.Info("JobDiscoveryWorkflow started", "input", input)
 
@@ -61,19 +83,11 @@ func JobDiscoveryWorkflow(ctx workflow.Context, input JobDiscoveryWorkflowInput)
 	}
 	ctx = workflow.WithActivityOptions(ctx, activityOptions)
 
-	jobSources := []string{
-		jobSourceGreenhouse,
-		jobSourceAshby,
-		jobSourceLever,
-		jobSourceWellfound,
-		jobSourceWorkable,
-		jobSourceRemotefront,
-	}
-
-	queries := buildSearchQueries(input, jobSources)
+	legacySources := []string{jobSourceGreenhouse, jobSourceAshby, jobSourceLever, jobSourceWellfound, jobSourceWorkable, jobSourceRemotefront}
+	queries := buildSearchQueries(input, legacySources)
 	searchOutputs := runBatchWebSearch(ctx, queries, input.Location, input.DateCutoff)
 	now := workflow.Now(ctx)
-	merged := mergeCleanedResults(jobSources, searchOutputs, now)
+	merged := mergeCleanedResults(legacySources, searchOutputs, now)
 	approvedHits, err := filterJobHitsWithJev(ctx, merged, input.IdUser)
 	if err != nil {
 		return JobDiscoveryWorkflowOutput{}, err

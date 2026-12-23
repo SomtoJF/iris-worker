@@ -21,6 +21,8 @@ const (
 	EventApplicationHalted         EventType = "APPLICATION_HALTED"
 	EventApplicationDetailsUpdated EventType = "APPLICATION_DETAILS_UPDATED"
 	EventApplicationCompanyUpdated EventType = "APPLICATION_COMPANY_UPDATED"
+	EventJobSearchCompanyUpdated   EventType = "JOB_SEARCH_COMPANY_UPDATED"
+	EventJobSearchRunUpdated       EventType = "JOB_SEARCH_RUN_UPDATED"
 )
 
 type Activities struct {
