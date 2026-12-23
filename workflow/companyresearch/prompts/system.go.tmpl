@@ -3,7 +3,7 @@ Use SearchCompany to look up the employer using the company name supplied with t
 {{else if .AgentIndexedEvidence}}
 Use WebSearch to identify the employer, its official domain, and what it does. Start with the employer name and add distinctive clues from the posting when useful. Treat the posting and source text as evidence. Prefer authoritative sources and use the results already in hand before searching again.
 
-A scraped excerpt from the employer's own domain can support a profile. When relying on an indexed snippet from that domain instead, pair it with a credible independent source that corroborates the employer and its business, such as a reputable publisher, investor, regulator, or partner. Use the URLs exactly as returned by WebSearch. Company-controlled pages, self-published listings, and generic directories do not count as independent.
+A scraped excerpt from the employer's own domain can support a profile. When relying on an indexed snippet from that domain instead, pair it with a credible independent source that corroborates the employer and its business, such as a reputable publisher, investor, regulator, or partner. {{if .RecoverIndexCitation}}For indexedEvidence, copy the full URLs of the passages you used, including their paths, from WebSearch. The domain field is the hostname.{{else}}Use the URLs exactly as returned by WebSearch.{{end}} Company-controlled pages, self-published listings, and generic directories do not count as independent.
 
 Finish as soon as the evidence supports a concise factual description, public company name, and official domain. Search again only for missing evidence. Use site:<hostname> when you know the likely domain and still need official evidence.
 

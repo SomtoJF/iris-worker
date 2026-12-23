@@ -30,6 +30,7 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 	officialSnippet := web.SerperOrganicResult{Title: "About Acme", Link: "https://www.acme.com/about", Snippet: "Acme makes widgets."}
 	independentSnippet := web.SerperOrganicResult{Title: "Acme investor profile", Link: "https://investor.example.org/acme", Snippet: "We invest in Acme, a widget maker at acme.com."}
 	indexedEvidence := &IndexedEvidence{OfficialURL: officialSnippet.Link, IndependentURL: independentSnippet.Link}
+	homepageEvidence := &IndexedEvidence{OfficialURL: "https://acme.com/", IndependentURL: independentSnippet.Link}
 	subdomain := web.SerperOrganicResult{Title: "Acme Support", Link: "https://support.acme.com/about", Snippet: "Acme makes widgets."}
 	redirect := web.SerperOrganicResult{Title: "Acme profile", Link: "https://www.google.com/goto?url=opaque", Snippet: "Acme makes widgets."}
 
@@ -46,6 +47,10 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 		indexed        []web.SerperOrganicResult
 		followUp       []web.SerperOrganicResult
 		evidence       *IndexedEvidence
+		wantAssessment bool
+		rejectEvidence bool
+		wantBatch      bool
+		batchResults   []web.WebSearchOutput
 		wantWeb        bool
 		wantSave       bool
 	}{
@@ -56,13 +61,23 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 		{name: "conflicting variant matches", variantMatches: map[string][]sqldb.CompanyMatch{
 			"Acme Widgets": {cached}, "Acme Inc.": {{ID: 43}},
 		}, webSource: "https://acme.com/about", wantWeb: true, wantSave: true},
-		{name: "unverified domain", webSource: "https://directory.example.org/acme", useAllRounds: true, wantWeb: true},
+		{name: "unverified domain", webSource: "https://directory.example.org/acme", useAllRounds: true, wantWeb: true, wantBatch: true},
 		{name: "blocked domain verified in one search", blocked: true, indexed: []web.SerperOrganicResult{officialSnippet, independentSnippet}, evidence: indexedEvidence, wantWeb: true, wantSave: true},
 		{name: "agent searches official domain when needed", blocked: true, indexed: []web.SerperOrganicResult{independentSnippet}, followUp: []web.SerperOrganicResult{officialSnippet}, evidence: indexedEvidence, wantWeb: true, wantSave: true},
-		{name: "fabricated official citation", blocked: true, indexed: []web.SerperOrganicResult{independentSnippet}, evidence: indexedEvidence, wantWeb: true},
-		{name: "missing independent citation", blocked: true, indexed: []web.SerperOrganicResult{officialSnippet}, wantWeb: true},
-		{name: "company subdomain cannot corroborate the index", blocked: true, indexed: []web.SerperOrganicResult{officialSnippet, subdomain}, evidence: &IndexedEvidence{OfficialURL: officialSnippet.Link, IndependentURL: subdomain.Link}, wantWeb: true},
-		{name: "search redirect cannot corroborate the index", blocked: true, indexed: []web.SerperOrganicResult{officialSnippet, redirect}, evidence: &IndexedEvidence{OfficialURL: officialSnippet.Link, IndependentURL: redirect.Link}, wantWeb: true},
+		{name: "homepage citation recovered from returned excerpts", blocked: true,
+			indexed: []web.SerperOrganicResult{officialSnippet, independentSnippet}, evidence: homepageEvidence,
+			wantWeb: true, wantSave: true, wantAssessment: true},
+		{name: "homepage citation triggers targeted search when required", blocked: true,
+			indexed: []web.SerperOrganicResult{independentSnippet}, evidence: homepageEvidence,
+			batchResults: []web.WebSearchOutput{{Organic: []web.SerperOrganicResult{officialSnippet}}, {Organic: []web.SerperOrganicResult{independentSnippet}}, {}},
+			wantWeb:      true, wantSave: true, wantAssessment: true, wantBatch: true},
+		{name: "homepage citation cannot rescue insufficient excerpts", blocked: true,
+			indexed: []web.SerperOrganicResult{officialSnippet, independentSnippet}, evidence: homepageEvidence,
+			wantWeb: true, wantAssessment: true, rejectEvidence: true, wantBatch: true},
+		{name: "fabricated official citation", blocked: true, indexed: []web.SerperOrganicResult{independentSnippet}, evidence: indexedEvidence, wantWeb: true, wantBatch: true},
+		{name: "missing independent citation", blocked: true, indexed: []web.SerperOrganicResult{officialSnippet}, wantWeb: true, wantBatch: true},
+		{name: "company subdomain cannot corroborate the index", blocked: true, indexed: []web.SerperOrganicResult{officialSnippet, subdomain}, evidence: &IndexedEvidence{OfficialURL: officialSnippet.Link, IndependentURL: subdomain.Link}, wantWeb: true, wantBatch: true},
+		{name: "search redirect cannot corroborate the index", blocked: true, indexed: []web.SerperOrganicResult{officialSnippet, redirect}, evidence: &IndexedEvidence{OfficialURL: officialSnippet.Link, IndependentURL: redirect.Link}, wantWeb: true, wantBatch: true},
 		{name: "database failure", lookupErr: lookupFailure},
 		{name: "web failure", webErr: webFailure, wantWeb: true},
 	}
@@ -72,7 +87,7 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 			var suite testsuite.WorkflowTestSuite
 			env := suite.NewTestWorkflowEnvironment()
 			env.SetStartTime(now)
-			var modelCalls, variantCalls, searchCount, saveCount, linkCount, eventCount int
+			var modelCalls, variantCalls, searchCount, batchCount, assessmentCount, saveCount, linkCount, eventCount int
 			posting := tc.posting
 			if posting == "" {
 				posting = company.CompanyName
@@ -83,6 +98,21 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 			env.RegisterActivityWithOptions(func(_ context.Context, req types.AIPIRequest) (types.AIPIResponse, error) {
 				modelCalls++
 				if len(req.Tools) == 0 {
+					if strings.HasPrefix(req.SystemMessage, "Verify the employer") {
+						assessmentCount++
+						var candidates indexedCompanySources
+						if err := json.Unmarshal([]byte(req.UserMessage), &candidates); err != nil {
+							return types.AIPIResponse{}, err
+						}
+						if len(candidates.Official) == 0 || candidates.Official[0].URL != officialSnippet.Link ||
+							len(candidates.Independent) == 0 || candidates.Independent[0].URL != independentSnippet.Link {
+							t.Errorf("assessor did not receive the returned pages: %+v", candidates)
+						}
+						if tc.rejectEvidence {
+							return types.AIPIResponse{Content: `{"official":0,"independent":0,"description":""}`}, nil
+						}
+						return types.AIPIResponse{Content: `{"official":1,"independent":1,"description":"Makes widgets."}`}, nil
+					}
 					variantCalls++
 					if !strings.Contains(req.SystemMessage, "same employer") {
 						t.Error("unexpected model call without tools")
@@ -114,7 +144,7 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 					t.Errorf("final request requires tool choice none and a response schema, got %q and %v", req.ToolChoice, req.ResponseSchema)
 					return webSearchResponse(), nil
 				}
-				if tc.blocked && tc.wantSave {
+				if tc.blocked && tc.wantSave && len(tc.batchResults) == 0 {
 					content := req.History[len(req.History)-1].Content
 					if !strings.Contains(content, `"indexedSnippet":"Acme makes widgets."`) || strings.Contains(content, "scrapedExcerpt") {
 						t.Errorf("expected the official snippet after a failed scrape, got %s", content)
@@ -146,9 +176,16 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 				}
 				return web.WebSearchOutput{Organic: []web.SerperOrganicResult{{Title: "About Acme", Link: tc.webSource}}}, tc.webErr
 			}, activity.RegisterOptions{Name: "WebSearch"})
-			env.RegisterActivityWithOptions(func(context.Context, web.WebSearchBatchInput) (web.WebSearchBatchOutput, error) {
-				t.Error("unexpected forced search batch")
-				return web.WebSearchBatchOutput{}, nil
+			env.RegisterActivityWithOptions(func(_ context.Context, input web.WebSearchBatchInput) (web.WebSearchBatchOutput, error) {
+				batchCount++
+				if !tc.wantBatch || len(input.Queries) != 3 || !strings.HasPrefix(input.Queries[0].Query, "site:acme.com ") {
+					t.Errorf("unexpected targeted search: %+v", input)
+				}
+				results := tc.batchResults
+				if results == nil {
+					results = make([]web.WebSearchOutput, len(input.Queries))
+				}
+				return web.WebSearchBatchOutput{Results: results}, nil
 			}, activity.RegisterOptions{Name: "WebSearchBatch"})
 			env.RegisterActivityWithOptions(func(context.Context, types.JevRequest) (types.JevResponse, error) {
 				return types.JevResponse{}, temporal.NewNonRetryableApplicationError("use search ordering", "TestRanking", nil)
@@ -199,6 +236,8 @@ func TestCompanyResearchWorkflow(t *testing.T) {
 				wantSearches++
 			}
 			require.Equal(t, wantSearches, searchCount)
+			require.Equal(t, tc.wantAssessment, assessmentCount == 1)
+			require.Equal(t, tc.wantBatch, batchCount == 1)
 			require.Equal(t, tc.wantWeb && tc.wantSave, saveCount == 1)
 			require.Equal(t, tc.wantSave, linkCount == 1)
 			if tc.lookupErr != nil || tc.webErr != nil {

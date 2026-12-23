@@ -35,6 +35,7 @@ type promptData struct {
 	FinalizeWebResearch  bool
 	IndexedEvidence      bool
 	AgentIndexedEvidence bool
+	RecoverIndexCitation bool
 	CompanyName          string
 	URL                  string
 	JobDescription       string
@@ -68,9 +69,10 @@ func lookupCompanyLegacy(ctx workflow.Context, input ResolveInput, data promptDa
 func researchOnWeb(ctx workflow.Context, input ResolveInput, data promptData) (Result, error) {
 	// Histories already in web research retain the original prompt and round behavior.
 	data.FinalizeWebResearch = workflow.GetVersion(ctx, finalizeWebResearchVersion, workflow.DefaultVersion, 1) == 1
-	indexedVersion := workflow.GetVersion(ctx, indexedEvidenceVersion, workflow.DefaultVersion, 3)
+	indexedVersion := workflow.GetVersion(ctx, indexedEvidenceVersion, workflow.DefaultVersion, 4)
 	data.IndexedEvidence = indexedVersion != workflow.DefaultVersion
 	data.AgentIndexedEvidence = indexedVersion >= 3
+	data.RecoverIndexCitation = indexedVersion >= 4
 	response, outcomes, err := runAgent(ctx, input, data, tools.WebSearch, resultSchema(data.AgentIndexedEvidence), webResearchRounds)
 	if err != nil {
 		return Result{}, err
@@ -94,6 +96,11 @@ func researchOnWeb(ctx workflow.Context, input ResolveInput, data promptData) (R
 		if evidence := validateIndexedEvidence(company.Domain, indexed, sources); evidence != nil {
 			result.ResearchResults = company
 			result.IndexedEvidence = evidence
+			return result, nil
+		}
+		if data.RecoverIndexCitation {
+			result.ResearchResults, result.IndexedEvidence, err = recoverIndexedCompany(ctx, input, *company, sources)
+			return result, err
 		}
 		return result, nil
 	}

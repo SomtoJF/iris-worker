@@ -66,12 +66,42 @@ type indexedCompanyDecision struct {
 	Description string `json:"description"`
 }
 
+// Recover a citation using actual search results before making another provider request.
+func recoverIndexedCompany(ctx workflow.Context, input ResolveInput, company sqldb.CompanyDetails, sources []tools.WebSearchSource) (*sqldb.CompanyDetails, *IndexedEvidence, error) {
+	official := make([]web.SerperOrganicResult, 0, len(sources))
+	independent := make([]web.SerperOrganicResult, 0, len(sources))
+	for _, source := range sources {
+		official = append(official, web.SerperOrganicResult{Link: source.URL, Title: source.Title, Snippet: source.IndexedSnippet})
+		text := source.IndexedSnippet
+		if source.ScrapedExcerpt != "" {
+			text = source.ScrapedExcerpt
+		}
+		independent = append(independent, web.SerperOrganicResult{Link: source.URL, Title: source.Title, Snippet: text})
+	}
+	evidence := indexedCompanySources{
+		Employer: input.CompanyName, CompanyName: company.CompanyName, Domain: company.Domain,
+		Official:    selectIndexedSources(official, company.Domain, true, true),
+		Independent: selectIndexedSources(independent, company.Domain, false, true),
+	}
+	verified, citations, err := verifyIndexedSources(ctx, input, company, evidence, true)
+	if err != nil || verified != nil {
+		return verified, citations, err
+	}
+	return verifyIndexedCompany(ctx, input, company, true)
+}
+
 func verifyIndexedCompany(ctx workflow.Context, input ResolveInput, company sqldb.CompanyDetails, directLinks bool) (*sqldb.CompanyDetails, *IndexedEvidence, error) {
 	sources, err := searchIndexedCompany(ctx, input.CompanyName, company, directLinks)
-	if err != nil || len(sources.Official) == 0 || len(sources.Independent) == 0 {
+	if err != nil {
 		return nil, nil, err
 	}
+	return verifyIndexedSources(ctx, input, company, sources, directLinks)
+}
 
+func verifyIndexedSources(ctx workflow.Context, input ResolveInput, company sqldb.CompanyDetails, sources indexedCompanySources, directLinks bool) (*sqldb.CompanyDetails, *IndexedEvidence, error) {
+	if len(sources.Official) == 0 || len(sources.Independent) == 0 {
+		return nil, nil, nil
+	}
 	decision, err := assessIndexedCompany(ctx, input, sources, directLinks)
 	if err != nil {
 		return nil, nil, err
