@@ -23,6 +23,7 @@ require (
 	github.com/posthog/posthog-go v1.12.1
 	github.com/redis/go-redis/v9 v9.18.0
 	github.com/revrost/go-openrouter v1.1.5
+	github.com/stretchr/testify v1.11.1
 	github.com/temoto/robotstxt v1.1.2
 	go.temporal.io/api v1.59.0
 	go.temporal.io/sdk v1.39.0
@@ -77,7 +78,6 @@ require (
 	github.com/robfig/cron v1.2.0 // indirect
 	github.com/saintfish/chardet v0.0.0-20230101081208-5e3ef4b5456d // indirect
 	github.com/stretchr/objx v0.5.2 // indirect
-	github.com/stretchr/testify v1.11.1 // indirect
 	github.com/tidwall/gjson v1.18.0 // indirect
 	github.com/tidwall/match v1.1.1 // indirect
 	github.com/tidwall/pretty v1.2.1 // indirect
